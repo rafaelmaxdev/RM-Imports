@@ -403,15 +403,19 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
     const precos = priceCache;
 
     switch (ordenacao) {
-      case "padrao":
-        res.sort((a, b) => grupoDoCatalogo(a.tipo) - grupoDoCatalogo(b.tipo)
+      case "padrao": {
+        const compararTimes = (a: DbProduto, b: DbProduto) =>
+          (ORDEM_TIMES_PRINCIPAIS.get(a.time) ?? TIMES_PRINCIPAIS.length)
+          - (ORDEM_TIMES_PRINCIPAIS.get(b.time) ?? TIMES_PRINCIPAIS.length)
+          || a.time.localeCompare(b.time, "pt-BR");
+        res.sort((a, b) => (filtroBusca.trim() ? compararTimes(a, b) : 0)
+          || grupoDoCatalogo(a.tipo) - grupoDoCatalogo(b.tipo)
           || parseAnoTemporada(b.temporada) - parseAnoTemporada(a.temporada)
-          || (ORDEM_TIMES_PRINCIPAIS.get(a.time) ?? TIMES_PRINCIPAIS.length)
-            - (ORDEM_TIMES_PRINCIPAIS.get(b.time) ?? TIMES_PRINCIPAIS.length)
-          || a.time.localeCompare(b.time, "pt-BR")
+          || compararTimes(a, b)
           || (precos.get(a.id) ?? 0) - (precos.get(b.id) ?? 0)
           || a.nome.localeCompare(b.nome, "pt-BR"));
         break;
+      }
       case "time":
         res.sort((a, b) => a.time.localeCompare(b.time, "pt-BR") || a.nome.localeCompare(b.nome, "pt-BR"));
         break;

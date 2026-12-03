@@ -68,7 +68,7 @@ const TIMES_PRINCIPAIS = [
 ];
 const ORDEM_TIMES_PRINCIPAIS = new Map(TIMES_PRINCIPAIS.map(({ nome }, index) => [normalizeNome(nome), index]));
 
-type Ordenacao = "padrao" | "time" | "preco-asc" | "preco-desc" | "categoria" | "temporada-asc" | "temporada-desc";
+type Ordenacao = "padrao" | "time" | "preco-asc" | "preco-desc" | "temporada-asc" | "temporada-desc";
 
 function grupoDoCatalogo(tipo: string): number {
   if (tipo === "Torcedor") return 0;
@@ -97,7 +97,6 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
     ordemParam === "time" ||
     ordemParam === "preco-asc" ||
     ordemParam === "preco-desc" ||
-    ordemParam === "categoria" ||
     ordemParam === "temporada-asc" ||
     ordemParam === "temporada-desc"
       ? ordemParam
@@ -424,9 +423,6 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
         break;
       case "preco-desc":
         res.sort((a, b) => (precos.get(b.id) ?? 0) - (precos.get(a.id) ?? 0));
-        break;
-      case "categoria":
-        res.sort((a, b) => a.tipo.localeCompare(b.tipo) || a.time.localeCompare(b.time) || a.nome.localeCompare(b.nome));
         break;
       case "temporada-asc":
         res.sort((a, b) => parseAnoTemporada(a.temporada) - parseAnoTemporada(b.temporada) || a.time.localeCompare(b.time) || a.nome.localeCompare(b.nome));
@@ -1053,7 +1049,6 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
               <option value="time">Time (A–Z)</option>
               <option value="preco-asc">Menor preço</option>
               <option value="preco-desc">Maior preço</option>
-              <option value="categoria">Categoria</option>
               <option value="temporada-asc">Temp. mais antiga</option>
               <option value="temporada-desc">Temp. mais recente</option>
             </select>

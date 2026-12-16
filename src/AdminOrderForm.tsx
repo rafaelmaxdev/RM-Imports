@@ -30,7 +30,7 @@ function ProdutoResumo({ produto, feminino }: { produto: DbProduto; feminino?: b
   );
 }
 
-function BuscaProduto({ produtos, inicial, onSelect }: {
+export function BuscaProduto({ produtos, inicial, onSelect }: {
   produtos: DbProduto[];
   inicial: boolean;
   onSelect: (produto: DbProduto) => void;

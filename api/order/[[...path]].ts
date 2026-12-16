@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { createClient } from "@supabase/supabase-js";
 import { setCorsHeaders } from "../../server/lib/cors.js";
 import { normalizeBrazilPhone } from "../../server/lib/checkout.js";
+import { saveOrderEdit } from "../../server/lib/save-order-edit.js";
 import {
   bearerToken,
   clientIp,
@@ -269,6 +270,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === "POST") {
     if (!admin) return res.status(403).json({ error: "Forbidden: admin role required" });
     if (!path || !ORDER_ID_PATTERN.test(path)) return res.status(400).json({ error: "ID do pedido inválido." });
+
+    if (req.body?.action === "editItems") {
+      return saveOrderEdit(supabase, path, req.body, res);
+    }
 
     const status = (req.body as { status?: unknown } | null)?.status;
     if (status !== "cancelado" && status !== "reembolsado") {

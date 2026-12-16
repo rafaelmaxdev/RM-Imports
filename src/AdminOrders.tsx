@@ -4,6 +4,7 @@ import { clearCache } from "./lib/cache";
 import type { DbProduto } from "./lib/db";
 import type { LojaConfig, Order } from "./types";
 import AdminOrderForm from "./AdminOrderForm";
+import AdminOrderEdit from "./AdminOrderEdit";
 import { formatarMoeda } from "./types";
 import { supabase } from "./lib/supabase";
 import { STATUS_CONFIG_ADMIN, STATUS_FLOW, PAYMENT_LABELS_SHORT } from "./lib/status";
@@ -12,6 +13,8 @@ import { montarMensagemCliente } from "./lib/customerNotification";
 
 export default function AdminOrders({ produtos, config }: { produtos: DbProduto[]; config: LojaConfig }) {
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<Order | null>(null);
+  const [editedId, setEditedId] = useState<string | null>(null);
   const [createdId, setCreatedId] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -203,6 +206,20 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
     return <div className="text-center py-16 text-text-muted text-lg">Carregando pedidos...</div>;
   }
 
+  if (editing) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-8">
+        <AdminOrderEdit order={editing} produtos={produtos} config={config} onCancel={() => setEditing(null)}
+          onSaved={itens => {
+            setOrders(prev => prev.map(o => o.id === editing.id ? { ...o, itens } : o));
+            setSearch("");
+            setEditedId(editing.id);
+            setEditing(null);
+          }} />
+      </div>
+    );
+  }
+
   if (creating) {
     return (
       <div className="mx-auto max-w-3xl py-8 sm:px-4">
@@ -385,6 +402,13 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
                 {/* Expanded details */}
                 {isExpanded && (
                   <div className="px-4 pb-4 border-t border-border">
+                    {editedId === order.id && <p role="status" className="mt-3 text-sm font-semibold text-green-700">Alterações salvas.</p>}
+                    {!order.reposicao && order.itens.some(item => !item.prontaEntrega) && (
+                      <button type="button" disabled={refreshing} className="mt-4 rounded-lg border border-purple-700 px-4 py-2 text-sm font-semibold text-purple-700"
+                        onClick={() => { setEditedId(null); setCreatedId(null); setEditing(order); window.scrollTo(0, 0); }}>
+                        Editar pedido
+                      </button>
+                    )}
                     {/* Items */}
                     <div className="mt-4">
                       <h4 className="text-sm font-semibold text-text-muted mb-2">Itens do Pedido</h4>

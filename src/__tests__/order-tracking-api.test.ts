@@ -179,6 +179,72 @@ beforeEach(() => {
   });
 });
 
+describe("POST /api/order editItems", () => {
+  const item = { productId: "original", nome: "Camisa", tipo: "Torcedor", temporada: "2026",
+    tamanho: "M", genero: "Masculino", feminino: false, personalizado: false, preco: 100, yupooUrl: "" };
+  const product = { id: "novo", nome: "Outro modelo", tipo: "Torcedor", temporada: "2026",
+    feminino: true, yupoo_url: "nova-url", preco_customizado: 100 };
+  const update = vi.fn();
+
+  async function edit(patch: Record<string, unknown>, original = item) {
+    const request = makeRequest();
+    request.method = "POST";
+    request.body = { action: "editItems", original: [original], status: "pago", edits: [{ ...original, ...patch }] };
+    const { response, result } = makeResponse();
+    await handler(request, response);
+    return result;
+  }
+
+  beforeEach(() => {
+    update.mockReset();
+    isAdminTokenMock.mockResolvedValue(true);
+    row = { status: "pago", itens: [item] };
+    fromMock.mockImplementation((table: string) => {
+      if (table === "produtos") return { select: () => ({ in: () => ({ data: [product] }) }) };
+      if (table === "loja_config") return { select: () => ({ data: [] }) };
+      return { ...makeQuery(), update: update.mockReturnValue(makeQuery()) };
+    });
+  });
+
+  it("requires admin access before reading the order", async () => {
+    isAdminTokenMock.mockResolvedValue(false);
+    expect((await edit({ tamanho: "G" })).statusCode).toBe(403);
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
+  it("updates only items and takes product details from the catalog", async () => {
+    expect((await edit({ productId: "novo", preco: 1, genero: "Feminino", tamanho: "G" })).statusCode).toBe(200);
+    expect(update).toHaveBeenCalledWith({ itens: [{ ...item, productId: "novo", nome: product.nome,
+      genero: "Feminino", feminino: true, tamanho: "G", yupooUrl: "nova-url" }] });
+    expect(filters).toContainEqual(["itens", JSON.stringify([item])]);
+  });
+
+  it("rejects different prices, paid size upgrades and new personalization", async () => {
+    const original = { ...item, preco: 99 };
+    row = { status: "pago", itens: [original] };
+    for (const change of [{ productId: "novo", preco: 99 }, { tamanho: "G2" }, { nomePersonalizado: "ANA" }]) {
+      expect((await edit(change, original)).statusCode).toBe(400);
+    }
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("allows corrections to an existing print and size even for a discontinued model", async () => {
+    const original = { ...item, personalizado: true, nomePersonalizado: "ANA", numeroPersonalizado: "9" };
+    row = { status: "pago", itens: [original] };
+    expect((await edit({ numeroPersonalizado: "x" }, original)).statusCode).toBe(400);
+    expect((await edit({ tamanho: "G", nomePersonalizado: "bia", numeroPersonalizado: "10" }, original)).statusCode).toBe(200);
+    expect(update).toHaveBeenCalledWith({ itens: [{ ...original, nomePersonalizado: "BIA", numeroPersonalizado: "10", tamanho: "G" }] });
+  });
+
+  it("rejects stale orders and reserved stock", async () => {
+    const reserved = { ...item, prontaEntrega: true };
+    row = { status: "pago", itens: [reserved] };
+    expect((await edit({ tamanho: "G" })).statusCode).toBe(409);
+    expect((await edit({ tamanho: "G" }, reserved)).statusCode).toBe(400);
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
 describe("GET /api/order", () => {
   it("returns 401 for an ID without phone and does not query orders", async () => {
     const result = await invoke();

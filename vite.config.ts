@@ -11,7 +11,7 @@ const OWNER_FINANCE_ENV_KEYS = [
   "MP_ACCESS_TOKEN",
 ] as const;
 
-type OwnerFinanceBodyResult =
+type JsonBodyResult =
   | { ok: true; body: unknown }
   | { ok: false; status: 400 | 413; message: string };
 
@@ -24,7 +24,7 @@ function loadOwnerFinanceEnv(mode: string): void {
   }
 }
 
-async function readOwnerFinanceBody(req: NodeJS.ReadableStream & { headers: Record<string, string | string[] | undefined> }): Promise<OwnerFinanceBodyResult> {
+async function readJsonBody(req: NodeJS.ReadableStream & { headers: Record<string, string | string[] | undefined> }, limit = OWNER_FINANCE_BODY_LIMIT): Promise<JsonBodyResult> {
   const header = req.headers["content-length"];
   const contentLength = Array.isArray(header) ? header[0] : header;
   if (contentLength !== undefined) {
@@ -32,7 +32,7 @@ async function readOwnerFinanceBody(req: NodeJS.ReadableStream & { headers: Reco
     if (!Number.isFinite(length) || length < 0 || !Number.isInteger(length)) {
       return { ok: false, status: 400, message: "Invalid request body" };
     }
-    if (length > OWNER_FINANCE_BODY_LIMIT) {
+    if (length > limit) {
       return { ok: false, status: 413, message: "Request body too large" };
     }
   }
@@ -43,7 +43,7 @@ async function readOwnerFinanceBody(req: NodeJS.ReadableStream & { headers: Reco
     for await (const chunk of req) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as unknown as Uint8Array);
       totalBytes += buffer.length;
-      if (totalBytes > OWNER_FINANCE_BODY_LIMIT) {
+      if (totalBytes > limit) {
         return { ok: false, status: 413, message: "Request body too large" };
       }
       chunks.push(buffer);
@@ -84,7 +84,7 @@ function ownerFinanceApiPlugin(): Plugin {
         const query = ownerFinanceQuery(url);
         let body: unknown;
         if (req.method === "POST") {
-          const result = await readOwnerFinanceBody(req);
+          const result = await readJsonBody(req);
           if (!result.ok) {
             res.statusCode = result.status;
             res.setHeader("Content-Type", "application/json");
@@ -212,7 +212,7 @@ function orderApiPlugin(): Plugin {
         const match = url.pathname.match(/^\/api\/order(?:\/[^/]+)?$/);
         if (!match) return next();
 
-        if (req.method !== "GET") {
+        if (req.method !== "GET" && req.method !== "POST") {
           res.statusCode = 405;
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify({ error: "Method not allowed" }));
@@ -246,7 +246,13 @@ function orderApiPlugin(): Plugin {
             }
           }
 
-          const request = Object.assign(req, { query, body: undefined }) as VercelRequest;
+          const result = req.method === "POST" ? await readJsonBody(req, 64 * 1024) : undefined;
+          if (result && !result.ok) {
+            res.statusCode = result.status;
+            res.end(JSON.stringify({ error: result.message }));
+            return;
+          }
+          const request = Object.assign(req, { query, body: result?.body }) as VercelRequest;
           const adapter = res as unknown as VercelResponse;
           Object.assign(adapter, {
             status(code: number) {

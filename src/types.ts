@@ -24,6 +24,7 @@ export interface CartItem {
 }
 
 export interface OrderItem {
+  productId?: string;
   nome: string;
   tipo: string;
   temporada: string;

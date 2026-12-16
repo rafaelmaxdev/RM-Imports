@@ -320,7 +320,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
     <div id="main-content" className="mx-auto max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:px-8">
       <button
         type="button"
-        onClick={() => navigate(returnPath)}
+        onClick={() => navigate(returnPath, { state: { catalogKey: location.state?.catalogKey } })}
         className="group mb-3 inline-flex min-h-11 items-center gap-2 rounded-full border border-border bg-card-bg px-4 text-sm font-semibold text-primary transition-colors hover:border-primary hover:bg-primary hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
       >
         <svg
@@ -456,7 +456,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
                     <Link
                       key={opcao.id}
                       to={productUrl(opcao)}
-                      state={{ from: returnPath }}
+                      state={{ from: returnPath, catalogKey: location.state?.catalogKey }}
                       aria-current={opcao.id === produto.id ? "page" : undefined}
                       className={`rounded-md border px-4 py-2 text-sm ${opcao.id === produto.id ? "border-primary bg-primary text-white" : "border-border bg-card-bg"}`}
                     >

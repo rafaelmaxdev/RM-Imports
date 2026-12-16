@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { saveCatalogPosition } from "./lib/catalogPosition";
 
 const META_DESC = "RM Imports — Camisas de time e outros importados. Frete grátis em Bezerros-PE.";
 const CURRENT_TIME = Date.now();
@@ -66,6 +67,10 @@ const TIMES_PRINCIPAIS = [
   { nome: "Santos", logo: "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/35/Santos_logo.svg/250px-Santos_logo.svg.png" },
   { nome: "PSG", logo: "https://thumb.wikimedia.org/wikipedia/en/thumb/a/a7/Paris_Saint-Germain_F.C..svg/250px-Paris_Saint-Germain_F.C..svg.png" },
 ];
+const ATALHOS_CATALOGO = [
+  ...TIMES_PRINCIPAIS.map(({ nome, logo }) => ({ nome, logo, to: `/?time=${encodeURIComponent(nome)}#catalogo` })),
+  { nome: "NBA", logo: "/nba.svg", to: "/?liga=NBA#catalogo" },
+];
 const ORDEM_TIMES_PRINCIPAIS = new Map(TIMES_PRINCIPAIS.map(({ nome }, index) => [normalizeNome(nome), index]));
 
 type Ordenacao = "padrao" | "time" | "preco-asc" | "preco-desc" | "temporada-asc" | "temporada-desc";
@@ -77,7 +82,7 @@ function grupoDoCatalogo(tipo: string): number {
   return 2;
 }
 
-export default function Loja({ produtos, config }: { produtos: DbProduto[]; config: LojaConfig }) {
+export default function Loja({ produtos, config, initialCount = 12 }: { produtos: DbProduto[]; config: LojaConfig; initialCount?: number }) {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const now = usePromotionClock();
@@ -127,8 +132,12 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
     precoMax !== undefined;
 
   const filterKey = searchParams.toString();
-  const [pagination, setPagination] = useState({ key: filterKey, count: 12 });
+  const [pagination, setPagination] = useState({ key: filterKey, count: initialCount });
   const visibleCount = pagination.key === filterKey ? pagination.count : 12;
+  const productLinkProps = {
+    state: { from: location.pathname + location.search + location.hash, catalogKey: location.key },
+    onClick: () => saveCatalogPosition(location.key, { scrollY: window.scrollY, visibleCount }),
+  };
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [showFilters, setShowFilters] = useState(false);
   const [showAllTimes, setShowAllTimes] = useState(false);
@@ -646,7 +655,7 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
                     </div>
                   </Link>
                 )}
-                <Link key={`current-${heroProduct.id}`} to={`/produto/${heroProduct.id}/${slugify(heroProduct.nome)}`} className="animate-hero-slide-in group absolute inset-0 z-10" aria-label={`Ver ${heroProduct.nome}`}>
+                <Link {...productLinkProps} key={`current-${heroProduct.id}`} to={`/produto/${heroProduct.id}/${slugify(heroProduct.nome)}`} className="animate-hero-slide-in group absolute inset-0 z-10" aria-label={`Ver ${heroProduct.nome}`}>
                   <div className="absolute inset-0">
                     <img src={heroImage} alt={heroProduct.nome} className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.03]" />
                     <div className="absolute inset-0 bg-gradient-to-t from-primary via-primary/5 to-transparent" />
@@ -720,17 +729,17 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
         </div>
         <div className="relative -mx-4 sm:mx-0">
           <nav ref={timesScrollRef} style={{ columnGap: "max(0.75rem, calc((100% - 1012px) / 10))" }} className="carousel-scroll relative flex flex-nowrap overflow-x-auto pb-2 pl-[2px] mr-12 sm:mr-14 sm:pl-0" aria-label="Escolha seu time">
-          {TIMES_PRINCIPAIS.map((time) => (
+          {ATALHOS_CATALOGO.map(({ nome, logo, to }) => (
             <Link
-              key={time.nome}
-              to={`/?time=${encodeURIComponent(time.nome)}#catalogo`}
+              key={nome}
+              to={to}
               data-team-card
               className="group flex w-24 shrink-0 flex-col items-center rounded-2xl p-2 text-center transition-colors hover:bg-primary/5 sm:w-[92px]"
             >
               <span className="flex h-20 w-20 items-center justify-center rounded-full border border-border bg-card-bg p-2 shadow-card transition-transform group-hover:scale-105">
-                <img src={time.logo} alt="" width={72} height={72} loading="lazy" className="block h-14 w-14 max-h-full max-w-full object-contain" />
+                <img src={logo} alt="" width={72} height={72} loading="lazy" className="block h-14 w-14 max-h-full max-w-full object-contain" />
               </span>
-              <span className="mt-2 text-xs font-bold leading-tight text-text-main">{time.nome}</span>
+              <span className="mt-2 text-xs font-bold leading-tight text-text-main">{nome}</span>
             </Link>
           ))}
             <button
@@ -1160,7 +1169,7 @@ export default function Loja({ produtos, config }: { produtos: DbProduto[]; conf
               >
                 <Link
                   to={`/produto/${p.id}/${slugify(p.nome)}`}
-                  state={{ from: location.pathname + location.search }}
+                  {...productLinkProps}
                   className="absolute inset-0 z-20"
                 >
                   <span className="sr-only">Ver {p.nome}</span>

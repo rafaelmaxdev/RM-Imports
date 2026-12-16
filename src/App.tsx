@@ -1,6 +1,7 @@
 import { useState, useEffect, lazy, Suspense, useRef } from "react";
 import { BrowserRouter, Routes, Route, Link, useNavigate, useLocation } from "react-router-dom";
 import Loja from "./Loja";
+import { getCatalogPosition } from "./lib/catalogPosition";
 import Footer from "./Footer";
 import WhatsAppButton from "./WhatsAppButton";
 import { CartProvider, useCart } from "./CartContext";
@@ -84,6 +85,9 @@ function AppContent() {
   const navigate = useNavigate();
   const { cart, createOrder, lastAddedItem, dismissAddedItem, total, syncBlackFridayPrices } = useCart();
   const location = useLocation();
+  const catalogPosition = location.pathname === "/"
+    ? getCatalogPosition(location.key, location.state?.catalogKey)
+    : undefined;
   const closeAddedItemButtonRef = useRef<HTMLButtonElement>(null);
 
   useBodyScrollLock(showMenu || showCart || Boolean(lastAddedItem));
@@ -108,15 +112,17 @@ function AppContent() {
     if (loading) return;
 
     const frame = window.requestAnimationFrame(() => {
-      if (location.hash) {
+      if (catalogPosition) {
+        window.scrollTo({ top: catalogPosition.scrollY, behavior: "instant" });
+      } else if (location.hash) {
         document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "start" });
       } else {
-        window.scrollTo(0, 0);
+        window.scrollTo({ top: 0, behavior: "instant" });
       }
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [location.pathname, location.hash, loading]);
+  }, [location.pathname, location.hash, loading, catalogPosition]);
 
   useEffect(() => {
     Promise.all([
@@ -242,7 +248,7 @@ function AppContent() {
           <Suspense fallback={<LoadingSkeleton />}>
             <div key={location.pathname} className="animate-page-enter">
               <Routes location={location}>
-                <Route path="/" element={<Loja produtos={produtos} config={config} />} />
+                <Route path="/" element={<Loja produtos={produtos} config={config} initialCount={catalogPosition?.visibleCount} />} />
                 <Route path="/produto/:id/:slug?" element={<ProductPage produtos={produtos} config={config} />} />
                 <Route
                   path="/admin"

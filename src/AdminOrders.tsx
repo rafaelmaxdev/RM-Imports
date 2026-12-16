@@ -1,14 +1,18 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { getPedidos, updatePedidoStatus, deletePedido, updatePedidoAdminOrder, updatePedidoProntaEntrega, addOrderItemsToEstoque } from "./lib/db";
 import { clearCache } from "./lib/cache";
-import type { Order } from "./types";
+import type { DbProduto } from "./lib/db";
+import type { LojaConfig, Order } from "./types";
+import AdminOrderForm from "./AdminOrderForm";
 import { formatarMoeda } from "./types";
 import { supabase } from "./lib/supabase";
 import { STATUS_CONFIG_ADMIN, STATUS_FLOW, PAYMENT_LABELS_SHORT } from "./lib/status";
 import { buscaPorPalavras } from "./lib/utils";
 import { montarMensagemCliente } from "./lib/customerNotification";
 
-export default function AdminOrders() {
+export default function AdminOrders({ produtos, config }: { produtos: DbProduto[]; config: LojaConfig }) {
+  const [creating, setCreating] = useState(false);
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -25,8 +29,11 @@ export default function AdminOrders() {
     const startedAt = Date.now();
     if (isRefresh) setRefreshing(true);
     try {
+      if (isRefresh) clearCache("pedidos");
       const all = await getPedidos();
-      setOrders(all.filter((o) => !["entregue", "cancelado", "reembolsado"].includes(o.status) && !(o.pronta_entrega && ["em_estoque", "em_entrega"].includes(o.status))));
+      const ativos = all.filter((o) => !["entregue", "cancelado", "reembolsado"].includes(o.status) && !(o.pronta_entrega && ["em_estoque", "em_entrega"].includes(o.status)));
+      ultimoTotalRef.current = ativos.length;
+      setOrders(ativos);
     } catch (err: unknown) {
       console.error("Erro ao carregar pedidos:", err instanceof Error ? err.message : err);
     } finally {
@@ -196,11 +203,37 @@ export default function AdminOrders() {
     return <div className="text-center py-16 text-text-muted text-lg">Carregando pedidos...</div>;
   }
 
+  if (creating) {
+    return (
+      <div className="mx-auto max-w-3xl py-8 sm:px-4">
+        <AdminOrderForm produtos={produtos} config={config} onCancel={() => setCreating(false)}
+          onCreated={(order) => {
+            setOrders((prev) => [order, ...prev]);
+            ultimoTotalRef.current += 1;
+            setStatusFilter("all");
+            setPeFilter(false);
+            setSearch("");
+            setExpandedId(order.id);
+            setCreatedId(order.id);
+            setCreating(false);
+            window.scrollTo(0, 0);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-3xl mx-auto px-4 py-8">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-3">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl text-primary m-0">Pedidos ({filteredOrders.length})</h2>
-        <div className="flex gap-2 items-center w-full sm:w-auto flex-wrap">
+        <button type="button" onClick={() => { setCreatedId(null); setCreating(true); }} disabled={refreshing}
+          className="min-h-10 cursor-pointer rounded-md bg-purple-700 px-3 text-sm font-semibold text-white hover:bg-purple-800">
+          + Novo pedido Admin
+        </button>
+      </div>
+      <div className="mb-6">
+        <div className="flex gap-2 items-center w-full flex-wrap">
           <button
             className={`px-3 py-2 text-sm font-semibold rounded-md cursor-pointer transition-all whitespace-nowrap ${
               refreshing
@@ -275,6 +308,7 @@ export default function AdminOrders() {
             const totalPersonalizacoes = order.itens.filter((i) => i.personalizado).length;
             const totalPE = order.itens.filter((i) => i.prontaEntrega).length;
             const statusInfo = STATUS_CONFIG_ADMIN[order.status] || STATUS_CONFIG_ADMIN.pendente;
+            const exempt = order.admin_payment_exempt && !order.mp_payment_id;
             const paymentLabel = order.payment_method ? PAYMENT_LABELS_SHORT[order.payment_method] || order.payment_method : null;
 
             return (
@@ -289,7 +323,7 @@ export default function AdminOrders() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-lg text-primary">{order.id}</span>
                         <span className={`inline-block px-2 py-0.5 rounded text-xs font-semibold ${statusInfo.bg} ${statusInfo.text}`}>
-                          {statusInfo.label}
+                          {exempt && order.status === "pago" ? "Liberado sem cobrança" : statusInfo.label}
                         </span>
                         {paymentLabel && (
                           <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800">
@@ -317,7 +351,11 @@ export default function AdminOrders() {
                         {totalPersonalizacoes > 0 && ` • ${totalPersonalizacoes} personalização${totalPersonalizacoes > 1 ? "ões" : ""}`}
                         {totalPE > 0 && ` • ${totalPE} pronta entrega`}
                       </div>
-                      {order.status === "pago" && (
+                      {order.id === createdId && exempt && order.status === "pago" ? (
+                        <div role="status" className="mt-1 text-xs font-semibold text-green-700">
+                          Pedido criado. Já está disponível em Pacotes.
+                        </div>
+                      ) : order.status === "pago" && (
                         <div className="text-xs text-accent font-semibold mt-1">
                           📦 Vá em "Pacotes" para montar e enviar ao fornecedor
                         </div>
@@ -411,9 +449,10 @@ export default function AdminOrders() {
 
                     {/* Status Actions */}
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pt-4 mt-4 border-t border-border gap-3">
-                      <div className="font-bold text-lg">Total: {formatarMoeda(order.total)}</div>
+                      <div className="font-bold text-lg">{exempt ? "Valor de referência" : "Total"}: {formatarMoeda(order.total)}</div>
                       <div className="flex gap-2 flex-wrap">
                         {STATUS_FLOW[order.status]?.map((nextStatus) => {
+                          if (nextStatus === "cancelado" || (nextStatus === "reembolsado" && exempt)) return null;
                           const next = STATUS_CONFIG_ADMIN[nextStatus];
                           const btnColors: Record<string, string> = {
                             pago: "bg-green-500",
@@ -423,7 +462,6 @@ export default function AdminOrders() {
                             em_estoque: "bg-teal-500",
                             em_entrega: "bg-cyan-500",
                             entregue: "bg-emerald-500",
-                            cancelado: "bg-red-400",
                             reembolsado: "bg-gray-500",
                           };
                           return (

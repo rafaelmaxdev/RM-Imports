@@ -1,10 +1,14 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../types";
-import { getCached, isCacheStale, setCache } from "../lib/cache";
+import { clearCache, getCached, isCacheStale, setCache } from "../lib/cache";
 import { supabase } from "../lib/supabase";
-import { formatPedidoDateTime, getLojaConfig, getPacotes, getPedidos, parseImageUrls, updatePacoteFinanceiro, updatePedidoAdminOrder, updatePedidoStatus } from "../lib/db";
+import { criarPedidoAdmin, formatPedidoDateTime, getLojaConfig, getPacotes, getPedidos, parseImageUrls, updatePacoteFinanceiro, updatePedidoAdminOrder, updatePedidoStatus } from "../lib/db";
+import type { AdminOrderLine } from "../lib/adminOrder";
+import { isFinancialSale } from "../lib/status";
+import { calculateOwnerProfit } from "../../server/lib/owner-finance";
 
 vi.mock("../lib/cache", () => ({
+  clearCache: vi.fn(),
   getCached: vi.fn(),
   isCacheStale: vi.fn(),
   setCache: vi.fn(),
@@ -134,6 +138,98 @@ describe("getLojaConfig", () => {
 
     expect(supabase.from).not.toHaveBeenCalled();
     expect(setCache).not.toHaveBeenCalled();
+  });
+});
+
+describe("criarPedidoAdmin", () => {
+  const id = "UL-AABBCCDD";
+  const line: AdminOrderLine = {
+    produto: {
+      id: "produto-1", nome: "Camisa 1", time: "Time", liga: "Liga", tipo: "Torcedor", temporada: "2026",
+      feminino: true, yupoo_url: "https://example.com/camisa", imagem_urls: [], destaque: false,
+      ordem_destaque: null, preco_customizado: null, promocao: false, promocao_tipo: null, promocao_valor: null,
+      peca: null, created_at: "2026-01-01",
+    },
+    quantidade: 2, tamanho: "M", genero: "Feminino", personalizado: true,
+    nomePersonalizado: "  silva ", numeroPersonalizado: "07",
+  };
+
+  function mockInsert(error: { code: string } | null = null) {
+    const insert = vi.fn((row: Record<string, unknown>) => ({
+      select: () => ({ single: async () => ({ data: error ? null : row, error }) }),
+    }));
+    vi.mocked(supabase.from).mockReturnValue({ insert } as never);
+    return insert;
+  }
+
+  it("libera todas as peças de uma vez, sem pagamento, venda, reserva de estoque ou dados de cliente", async () => {
+    const insert = mockInsert();
+    const order = await criarPedidoAdmin(id, [
+      line, { ...line, quantidade: 1, genero: "Masculino", tamanho: "G2", personalizado: false },
+    ], DEFAULT_CONFIG);
+    expect(supabase.from).toHaveBeenCalledWith("pedidos");
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({
+      id, status: "pago", admin_order: true, admin_payment_exempt: true, total: 499.7,
+      payment_method: null, mp_preference_id: null, mp_payment_id: null, endereco: null,
+      pronta_entrega: false, reposicao: false,
+    }));
+    expect(supabase.rpc).not.toHaveBeenCalled();
+    expect(clearCache).toHaveBeenCalledWith("pedidos");
+    expect(order.itens).toHaveLength(3);
+    expect(order.itens[0]).toMatchObject({
+      productId: line.produto.id, yupooUrl: line.produto.yupoo_url, tamanho: "M", genero: "Feminino",
+      feminino: true, nomePersonalizado: "SILVA", numeroPersonalizado: "07", preco: 169.9, prontaEntrega: false,
+    });
+    expect(order.itens[1]).toEqual(order.itens[0]);
+    expect(order.itens[2]).toMatchObject({ feminino: false, personalizado: false, preco: 159.9 });
+    expect(order.itens[2]).not.toHaveProperty("nomePersonalizado");
+    expect(order.itens[2]).not.toHaveProperty("numeroPersonalizado");
+  });
+
+  it("exclui o pedido dos relatórios e do lucro dos sócios, inclusive após a entrega", async () => {
+    mockInsert();
+    const order = await criarPedidoAdmin(id, [line], DEFAULT_CONFIG);
+    expect(isFinancialSale(order)).toBe(false);
+    expect(isFinancialSale({ ...order, status: "entregue", pronta_entrega: true })).toBe(false);
+    const sale = { ...order, admin_order: false, admin_payment_exempt: false };
+    expect(isFinancialSale(sale)).toBe(true);
+    expect(isFinancialSale({ ...sale, pronta_entrega: true })).toBe(false);
+    expect(isFinancialSale({ ...sale, pronta_entrega: true, status: "entregue" })).toBe(true);
+    expect(isFinancialSale({ ...sale, status: "pendente" })).toBe(false);
+    expect(isFinancialSale({ ...sale, status: "cancelado" })).toBe(false);
+    for (const status of ["pago", "entregue"]) {
+      const profit = calculateOwnerProfit({
+        orders: [{ ...order, status }], packages: [{ id: "pacote", pedido_ids: [id], custo: 100, frete: 10, taxa_importacao: 5 }],
+        products: [], stock: [], config: [], extras: [],
+      }, new Map());
+      expect(profit).toMatchObject({ revenueCents: 0, pendingRevenueCents: 0, profitCents: 0, eligibleOrderCount: 0 });
+    }
+  });
+
+  it("impede pedidos vazios, quantidades inválidas, modelos indisponíveis e estampas incompletas", async () => {
+    await expect(criarPedidoAdmin(id, [], DEFAULT_CONFIG)).rejects.toThrow();
+    for (const patch of [
+      { quantidade: 0 }, { quantidade: 1.5 }, { quantidade: 9 }, { tamanho: "G2" }, { tamanho: "" },
+      { nomePersonalizado: "  " }, { numeroPersonalizado: "x" }, { produto: { ...line.produto, tipo: "Polo" } },
+    ]) {
+      await expect(criarPedidoAdmin(id, [{ ...line, ...patch }], DEFAULT_CONFIG)).rejects.toThrow();
+    }
+    await expect(criarPedidoAdmin(id, [line, { ...line, quantidade: 7 }], DEFAULT_CONFIG)).rejects.toThrow();
+    expect(supabase.from).not.toHaveBeenCalled();
+  });
+
+  it("não confirma a criação sem permissão de admin", async () => {
+    mockInsert({ code: "42501" });
+    await expect(criarPedidoAdmin(id, [line], DEFAULT_CONFIG)).rejects.toThrow("Sem permissão");
+    expect(clearCache).not.toHaveBeenCalled();
+  });
+
+  it("orienta a conferir o pedido quando uma nova tentativa encontra o mesmo ID", async () => {
+    const insert = mockInsert({ code: "23505" });
+    await expect(criarPedidoAdmin(id, [line], DEFAULT_CONFIG)).rejects.toThrow(`O pedido ${id} já existe`);
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(clearCache).toHaveBeenCalledWith("pedidos");
   });
 });
 

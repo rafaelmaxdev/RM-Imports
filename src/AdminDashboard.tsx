@@ -3,17 +3,7 @@ import { getPedidoById, getPedidos } from "./lib/db";
 import { clearCache } from "./lib/cache";
 import type { Order, PaymentMethod } from "./types";
 import { formatarMoeda } from "./types";
-import { PAYMENT_LABELS } from "./lib/status";
-
-const STATUS_VENDAS_FINANCEIRAS: readonly Order["status"][] = [
-  "pago",
-  "enviado_fornecedor",
-  "em_producao",
-  "a_caminho",
-  "em_estoque",
-  "em_entrega",
-  "entregue",
-];
+import { isFinancialSale, PAYMENT_LABELS } from "./lib/status";
 
 interface AdminDashboardProps {
   onNavigate?: (tab: "pedidos" | "financeiro" | "estoque") => void;
@@ -88,10 +78,9 @@ export default function AdminDashboard({ onNavigate }: AdminDashboardProps) {
     paymentCount,
     statusCount,
   } = useMemo(() => {
-    const ativos = orders.filter((o) => STATUS_VENDAS_FINANCEIRAS.includes(o.status) && !o.admin_order && !o.pronta_entrega && !o.reposicao && filtrarPorData(o));
-    const peVendas = orders.filter((o) => o.pronta_entrega && !o.reposicao && o.status === "entregue" && filtrarPorData(o));
+    const vendas = orders.filter((o) => isFinancialSale(o) && filtrarPorData(o));
     const adminOrders = orders.filter((o) => o.admin_order && !o.pronta_entrega && o.status !== "cancelado" && o.status !== "reembolsado" && o.status !== "pendente" && filtrarPorData(o));
-    const revenue = ativos.reduce((s, o) => s + o.total, 0) + peVendas.reduce((s, o) => s + o.total, 0);
+    const revenue = vendas.reduce((s, o) => s + o.total, 0);
     const pending = orders.filter((o) => o.status === "pendente").length;
 
     // Monthly revenue for filtered year
@@ -101,8 +90,7 @@ export default function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       const key = `${anoFiltro}-${String(m).padStart(2, "0")}`;
       monthMap[key] = { revenue: 0, count: 0, itens: 0 };
     }
-    for (const o of [...ativos, ...peVendas]) {
-      if (!filtrarPorData(o)) continue;
+    for (const o of vendas) {
       const d = o.created_at ? new Date(o.created_at) : null;
       if (!d && o.data) {
         const p = o.data.split("/");
@@ -127,7 +115,7 @@ export default function AdminDashboard({ onNavigate }: AdminDashboardProps) {
 
     // Top 10 products
     const productCount: Record<string, { count: number; revenue: number }> = {};
-    for (const o of [...ativos, ...peVendas]) {
+    for (const o of vendas) {
       for (const item of o.itens) {
         if (!productCount[item.nome]) productCount[item.nome] = { count: 0, revenue: 0 };
         productCount[item.nome].count += 1;
@@ -141,7 +129,7 @@ export default function AdminDashboard({ onNavigate }: AdminDashboardProps) {
 
     // Payment method distribution
     const payCount: Record<string, number> = {};
-    for (const o of [...ativos, ...peVendas]) {
+    for (const o of vendas) {
       const method = o.payment_method || "unknown";
       payCount[method] = (payCount[method] || 0) + 1;
     }

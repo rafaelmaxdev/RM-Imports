@@ -1,7 +1,8 @@
 import { supabase } from "./supabase";
 import type { LojaConfig, OrderItem, OrderAddress, CachedImageMap, EstoqueItem, Cupom, OrderStatusEvent } from "../types";
 import { DEFAULT_CONFIG } from "../types";
-import { getCached, setCache, isCacheStale } from "./cache";
+import { clearCache, getCached, setCache, isCacheStale } from "./cache";
+import { buildAdminOrderItems, type AdminOrderLine } from "./adminOrder";
 import { getOrderAccessToken, saveOrderAccessToken } from "./orderAccess";
 
 export interface DbProduto {
@@ -339,7 +340,10 @@ export function formatPedidoDateTime({
 
   const date = new Date(created_at);
   if (Number.isNaN(date.getTime())) return { data, hora };
+  return pedidoDateTime(date);
+}
 
+function pedidoDateTime(date: Date) {
   return {
     data: date.toLocaleDateString("pt-BR", { timeZone: "America/Recife" }),
     hora: date.toLocaleTimeString("pt-BR", {
@@ -486,6 +490,36 @@ export async function updatePedidoStatus(id: string, status: string): Promise<vo
   }
 }
 
+export async function criarPedidoAdmin(id: string, lines: AdminOrderLine[], config: LojaConfig) {
+  const itens = buildAdminOrderItems(lines, config);
+  // A política pedidos_admin_all exige um admin. A liberação e a isenção
+  // são gravadas juntas para o pedido nunca aparecer como uma venda.
+  const { data, error } = await supabase.from("pedidos").insert({
+    id,
+    ...pedidoDateTime(new Date()),
+    itens,
+    total: itens.reduce((sum, item) => sum + Math.round(item.preco * 100), 0) / 100,
+    status: "pago",
+    admin_order: true,
+    admin_payment_exempt: true,
+    endereco: null,
+    payment_method: null,
+    mp_preference_id: null,
+    mp_payment_id: null,
+    pronta_entrega: false,
+    reposicao: false,
+  }).select().single();
+
+  if (error?.code === "23505") {
+    clearCache("pedidos");
+    throw new Error(`O pedido ${id} já existe. Confira a lista de pedidos antes de criar outro.`);
+  }
+  if (error?.code === "42501") throw new Error("Sem permissão para criar pedidos. Confira sua sessão de admin.");
+  if (error || !data) throw new Error("Não foi possível criar o pedido Admin. Tente novamente.");
+  clearCache("pedidos");
+  return dbPedidoToOrder(data as DbPedido);
+}
+
 export async function updatePedidoAdminOrder(
   id: string,
   isAdmin: boolean,
@@ -513,6 +547,7 @@ export async function updatePedidoAdminOrder(
     throw new Error("Resposta inválida ao atualizar pedido Admin.");
   }
 
+  clearCache("pedidos");
   return {
     status: data.status,
     admin_order: data.admin_order,

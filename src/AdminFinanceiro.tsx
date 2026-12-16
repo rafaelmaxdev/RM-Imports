@@ -3,7 +3,7 @@ import { getPedidos, getPacotes, getEstoque, getProdutos, getLojaConfig } from "
 import type { Pacote, DbProduto } from "./lib/db";
 import type { Order, EstoqueItem, LojaConfig } from "./types";
 import { DEFAULT_CONFIG, formatarMoeda } from "./types";
-import { MESES, getMPFeeRate } from "./lib/status";
+import { MESES, getMPFeeRate, isFinancialSale } from "./lib/status";
 import { allocatePackageCostShares, getSavedPackageItemCosts } from "./lib/packageCosts";
 import OwnerAccounts from "./OwnerAccounts";
 import {
@@ -45,15 +45,6 @@ const CACHE_WARNING = "Não foi possível ler a cópia local dos custos extras. 
 const CACHE_SAVE_WARNING = "A operação foi confirmada no servidor, mas a cópia local não pôde ser atualizada.";
 const EXTRAS_LOAD_ERROR = "Não foi possível carregar os custos extras do servidor. Os dados locais estão somente para consulta; recarregue para tentar novamente.";
 const PENDING_EXTRAS_WARNING = "Custos locais não confirmados no servidor. Confira: podem ser registros antigos já removidos.";
-const STATUS_VENDAS_FINANCEIRAS: readonly Order["status"][] = [
-  "pago",
-  "enviado_fornecedor",
-  "em_producao",
-  "a_caminho",
-  "em_estoque",
-  "em_entrega",
-  "entregue",
-];
 
 function readExtrasCache(): { extras: ExtraCusto[]; corrupted: boolean } {
   try {
@@ -349,15 +340,16 @@ export default function AdminFinanceiro() {
   }).filter((a): a is number => a !== null && !isNaN(a)))].sort((a, b) => b - a);
   if (!anosDisponiveis.includes(anoFiltro) && anosDisponiveis.length > 0) setAnoFiltro(anosDisponiveis[0]);
 
-  const ativos = orders.filter((o) => STATUS_VENDAS_FINANCEIRAS.includes(o.status) && !o.admin_order && !o.pronta_entrega && !o.reposicao && filtrarPorData(o, anoFiltro, mesFiltro));
-  const peVendas = orders.filter((o) => o.pronta_entrega && !o.reposicao && o.status === "entregue" && filtrarPorData(o, anoFiltro, mesFiltro));
+  const vendas = orders.filter(isFinancialSale);
+  const ativos = vendas.filter((o) => !o.pronta_entrega && filtrarPorData(o, anoFiltro, mesFiltro));
+  const peVendas = vendas.filter((o) => o.pronta_entrega && filtrarPorData(o, anoFiltro, mesFiltro));
   const reposicoes = orders.filter((o) => o.reposicao && o.status !== "cancelado" && o.status !== "reembolsado" && filtrarPorData(o, anoFiltro, mesFiltro));
   const pedidosExibidos = [...ativos, ...peVendas, ...reposicoes];
   const vendasFinanceiras = [...ativos, ...peVendas];
   const idsVendasFinanceiras = new Set(vendasFinanceiras.map((o) => o.id));
   const idsPedidosPagosElegiveis = new Set(
-    orders
-      .filter((o) => STATUS_VENDAS_FINANCEIRAS.includes(o.status) && !o.admin_order && !o.pronta_entrega && !o.reposicao)
+    vendas
+      .filter((o) => !o.pronta_entrega)
       .map((o) => o.id),
   );
   const idsComCustoFinanceiro = new Set([...idsVendasFinanceiras, ...idsPedidosPagosElegiveis]);

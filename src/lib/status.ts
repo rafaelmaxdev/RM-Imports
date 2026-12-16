@@ -1,3 +1,5 @@
+import type { Order } from "../types";
+
 /**
  * Shared status, payment, and type mapping constants.
  * Single source of truth — import from here instead of duplicating.
@@ -45,6 +47,8 @@ export const STATUS_FLOW: Record<string, string[]> = {
 
 // ── Package status pipeline ──
 
+export const MAX_ITENS_PACOTE = 8;
+
 export const PACKAGE_STATUS_PIPELINE = [
   "pago",
   "enviado_fornecedor",
@@ -54,6 +58,12 @@ export const PACKAGE_STATUS_PIPELINE = [
   "em_entrega",
   "entregue",
 ] as const;
+
+export function isFinancialSale(order: Order): boolean {
+  if (order.admin_order || order.reposicao) return false;
+  if (order.pronta_entrega) return order.status === "entregue";
+  return PACKAGE_STATUS_PIPELINE.some((status) => status === order.status);
+}
 
 export const PACKAGE_STATUS_LABELS: Record<string, { label: string; bg: string; text: string }> = {
   pago: { label: "Aguardando envio", bg: "bg-yellow-100", text: "text-yellow-800" },

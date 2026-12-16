@@ -522,7 +522,7 @@ function AdminPanel({
         ) : tab === "promocoes" ? (
           <AdminPromocoes produtos={produtos} setProdutos={setProdutos} config={config} setConfig={setConfig} />
         ) : tab === "pedidos" ? (
-          <AdminOrders />
+          <AdminOrders produtos={produtos} config={config} />
         ) : tab === "pacotes" ? (
           <AdminPacotes config={config} />
         ) : tab === "cupons" ? (

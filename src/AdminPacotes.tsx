@@ -5,7 +5,7 @@ import type { Order, OrderItem } from "./types";
 import type { Pacote, PacoteFinanceiro, DbProduto } from "./lib/db";
 import { montarMensagemItem, formatarMoeda, getCachedImageUrl } from "./types";
 import type { LojaConfig } from "./types";
-import { PAYMENT_LABELS_SHORT, PACKAGE_STATUS_PIPELINE, PACKAGE_STATUS_LABELS, PACKAGE_NEXT_STATUS, PACKAGE_PREV_STATUS, PACKAGE_PREV_ACTION_LABELS, PACKAGE_STATUS_ACTION_LABELS, getMPFeeRate } from "./lib/status";
+import { MAX_ITENS_PACOTE, PAYMENT_LABELS_SHORT, PACKAGE_STATUS_PIPELINE, PACKAGE_STATUS_LABELS, PACKAGE_NEXT_STATUS, PACKAGE_PREV_STATUS, PACKAGE_PREV_ACTION_LABELS, PACKAGE_STATUS_ACTION_LABELS, getMPFeeRate } from "./lib/status";
 import { getPackageStatusAfterOrderAdvance } from "./lib/packageProgress";
 import { calculatePackageCosts, getPackageHistoryCosts } from "./lib/packageCosts";
 import { prepareSupplierImage, shareSupplierItem } from "./lib/supplierShare";
@@ -25,6 +25,33 @@ interface PreparedImageState {
   file: File | null;
   error: string | null;
   loading: boolean;
+}
+
+function PackageOrderHeader({ order }: { order: Order }) {
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-lg font-bold text-primary">{order.id}</span>
+        <span className="rounded bg-green-100 px-2 py-0.5 text-xs font-semibold text-green-800">
+          {order.admin_payment_exempt && !order.mp_payment_id ? "Liberado sem cobrança" : "Pago"}
+        </span>
+        {order.admin_order && (
+          <span className="rounded bg-purple-100 px-2 py-0.5 text-xs font-semibold text-purple-800">👤 Admin</span>
+        )}
+        {order.payment_method && (
+          <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-semibold text-blue-800">
+            {PAYMENT_LABELS_SHORT[order.payment_method] || order.payment_method}
+          </span>
+        )}
+        {order.pronta_entrega && (
+          <span className="rounded bg-teal-100 px-2 py-0.5 text-xs font-semibold text-teal-800">📦 Estoque</span>
+        )}
+      </div>
+      {order.endereco && (
+        <div className="mt-1 text-sm text-text-muted">{order.endereco.nome} • {order.endereco.cidade}/{order.endereco.estado}</div>
+      )}
+    </>
+  );
 }
 
 export default function AdminPacotes({ config }: { config: LojaConfig }) {
@@ -155,7 +182,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
   const wouldExceed = (order: Order): boolean => {
     if (selectedIds.has(order.id)) return false;
     if (selectedIds.size === 0) return false;
-    return totalShirts + order.itens.length > 8;
+    return totalShirts + order.itens.length > MAX_ITENS_PACOTE;
   };
 
   function toggleOrder(id: string) {
@@ -607,7 +634,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
           <div>
             <h2 className="text-xl text-primary m-0">Revisar Pacote</h2>
             <p className="text-sm text-text-muted mt-0.5">
-              {selectedOrders.length} pedido(s) • {totalShirts}/8 camisas
+              {selectedOrders.length} pedido(s) • {totalShirts}/{MAX_ITENS_PACOTE} camisas
             </p>
           </div>
         </div>
@@ -616,26 +643,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
           {selectedOrders.map((order) => (
             <div key={order.id} className="bg-card-bg rounded-md shadow-card overflow-hidden">
               <div className="p-4 border-b border-border">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-bold text-lg text-primary">{order.id}</span>
-                  <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800">Pago</span>
-                  {order.payment_method && (
-                    <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800">
-                      {PAYMENT_LABELS_SHORT[order.payment_method] || order.payment_method}
-                    </span>
-                  )}
-                  {order.admin_order && (
-                    <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-purple-100 text-purple-800">👤 Admin</span>
-                  )}
-                  {order.pronta_entrega && (
-                    <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-teal-100 text-teal-800">📦 Estoque</span>
-                  )}
-                </div>
-                {order.endereco && (
-                  <div className="text-sm text-text-muted mt-1">
-                    {order.endereco.nome} • {order.endereco.cidade}/{order.endereco.estado}
-                  </div>
-                )}
+                <PackageOrderHeader order={order} />
                 <div className="text-sm text-text-muted mt-0.5">
                   {order.data} às {order.hora} • {order.itens.length} camisa{order.itens.length !== 1 ? "s" : ""} • {formatarMoeda(order.total)}
                 </div>
@@ -679,7 +687,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
         <div className="sticky bottom-0 bg-card-bg border-t border-border p-4 mt-6 flex items-center justify-between shadow-lg">
           <div>
             <span className="font-bold">{selectedOrders.length} pedido(s)</span>
-            <span className="text-text-muted ml-3">{totalShirts}/8 camisas</span>
+            <span className="text-text-muted ml-3">{totalShirts}/{MAX_ITENS_PACOTE} camisas</span>
           </div>
           <button
             onClick={handleSend}
@@ -740,7 +748,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
             <div>
               <h2 className="text-xl text-primary m-0">Montar Pacote</h2>
               <p className="text-sm text-text-muted mt-1">
-                Passo 1: Selecione os pedidos pagos abaixo (máx. 8 camisas). Passo 2: Revise e envie ao fornecedor.
+                Selecione os pedidos liberados (máx. {MAX_ITENS_PACOTE} camisas). Depois, revise e envie ao fornecedor.
               </p>
             </div>
             <button
@@ -754,7 +762,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
           {orders.length === 0 ? (
             <div className="text-center py-16 text-text-muted">
               <p className="text-4xl mb-4">📦</p>
-              <p>Nenhum pedido pago disponível para montar pacote.</p>
+              <p>Nenhum pedido disponível para montar pacote.</p>
             </div>
           ) : (
             <>
@@ -762,7 +770,6 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
                 {orders.map((order) => {
                   const isSelected = selectedIds.has(order.id);
                   const disabled = !isSelected && wouldExceed(order);
-                  const paymentLabel = order.payment_method ? PAYMENT_LABELS_SHORT[order.payment_method] || order.payment_method : null;
 
                   return (
                     <div key={order.id} className={`bg-card-bg rounded-md shadow-card overflow-hidden transition-opacity ${disabled ? "opacity-50" : ""}`}>
@@ -784,19 +791,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
                             )}
                           </button>
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-lg text-primary">{order.id}</span>
-                              <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800">Pago</span>
-                              {paymentLabel && (
-                                <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800">{paymentLabel}</span>
-                              )}
-                              {order.pronta_entrega && (
-                                <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-teal-100 text-teal-800">📦 Estoque</span>
-                              )}
-                            </div>
-                            {order.endereco && (
-                              <div className="text-sm text-text-muted mt-1">{order.endereco.nome} • {order.endereco.cidade}/{order.endereco.estado}</div>
-                            )}
+                            <PackageOrderHeader order={order} />
                             <div className="text-sm text-text-muted mt-0.5">{order.data} às {order.hora}</div>
                           </div>
                           <div className="text-right">
@@ -814,7 +809,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
                 <div className="sticky bottom-0 bg-card-bg border-t border-border p-4 mt-4 flex items-center justify-between shadow-lg">
                   <div>
                     <span className="font-bold">{selectedIds.size} pedido(s)</span>
-                    <span className="text-text-muted ml-3">{totalShirts}/8 camisas</span>
+                    <span className="text-text-muted ml-3">{totalShirts}/{MAX_ITENS_PACOTE} camisas</span>
                   </div>
                   <button
                     onClick={() => setStep("review")}
@@ -952,7 +947,7 @@ export default function AdminPacotes({ config }: { config: LojaConfig }) {
                                   <span className="font-semibold text-sm">{formatarMoeda(order.total)}</span>
                                 </div>
                                 <div className="text-xs text-text-muted mt-1">
-                                  {order.endereco?.nome} • {order.itens.length} camisa{order.itens.length !== 1 ? "s" : ""}
+                                  {order.endereco?.nome && `${order.endereco.nome} • `}{order.itens.length} camisa{order.itens.length !== 1 ? "s" : ""}
                                 </div>
                                 <div className="flex flex-wrap gap-2 mt-2">
                                   {order.itens.map((item, i) => {
@@ -1739,7 +1734,7 @@ function DeliveredPacoteCard({
                   </div>
                 </div>
                 <div className="text-xs text-text-muted mt-1">
-                  {order.endereco?.nome} • {order.itens.length} camisa{order.itens.length !== 1 ? "s" : ""}
+                  {order.endereco?.nome && `${order.endereco.nome} • `}{order.itens.length} camisa{order.itens.length !== 1 ? "s" : ""}
                 </div>
                 <div className="flex flex-wrap gap-1 mt-1">
                   {order.itens.map((item, i) => (

@@ -26,7 +26,8 @@ function ModelPicker({ item, edit, produtos, config, onSelect }: {
       return false;
     }
   }), [produtos, item, edit, config]);
-  return <BuscaProduto produtos={options} inicial onSelect={onSelect} />;
+  return <BuscaProduto produtos={options} inicial onSelect={onSelect}
+    mensagemVazia="Nenhum produto nesta busca é compatível com o valor e as opções da peça." />;
 }
 
 export default function AdminOrderEdit({ order, produtos, config, onCancel, onSaved }: {
@@ -88,13 +89,13 @@ export default function AdminOrderEdit({ order, produtos, config, onCancel, onSa
             {item.prontaEntrega ? <p>Peça reservada no estoque. Troca indisponível.</p> : <>
               <p className="font-semibold">{product?.nome ?? item.nome}</p>
               <div className="flex gap-4 font-semibold text-purple-700">
-                <button type="button" onClick={() => setPicker(picker === i ? null : i)}>{picker === i ? "Fechar busca" : "Trocar modelo"}</button>
+                <button type="button" onClick={() => setPicker(picker === i ? null : i)}>{picker === i ? "Fechar busca" : "Trocar produto"}</button>
                 <button type="button" onClick={() => { update(itemEdit(item)); setPicker(null); }}>Restaurar original</button>
               </div>
               {picker === i && <ModelPicker item={item} edit={edit} produtos={produtos} config={config}
                 onSelect={p => { update({ productId: p.id }); setPicker(null); }} />}
               <div className="grid grid-cols-2 gap-3 font-semibold">
-                <label>Modelo
+                <label>Gênero
                   <select className={field} value={edit.genero} disabled={!product?.feminino || !["P","M","G","GG"].includes(edit.tamanho)}
                     onChange={e => update({ genero: e.target.value })}>
                     <option>Masculino</option>

@@ -13,8 +13,17 @@ export function itemEdit(item: OrderItem): ItemEdit {
 }
 
 export function samePrice(item: OrderItem, product: EditProduct, size: string, config: ServerCheckoutConfig) {
-  const { preco } = calculateServerItemPrice(product, { tamanho: size, personalizado: item.personalizado }, config);
-  return Math.round(preco * 100) === Math.round(item.preco * 100);
+  const options = { tamanho: size, personalizado: item.personalizado };
+  const paid = Math.round(item.preco * 100);
+  const current = calculateServerItemPrice(product, options, config);
+  if (Math.round(current.preco * 100) === paid) return true;
+
+  // Orders don't store a campaign ID. Only replay Black Friday if both saved
+  // amounts match, including free personalization and any size surcharge.
+  if (item.precoBase == null || item.precoBase <= item.preco) return false;
+  const offer = calculateServerItemPrice(product, options, { ...config, black_friday: "manual" });
+  return Math.round(offer.preco * 100) === paid &&
+    Math.round(offer.precoBase * 100) === Math.round(item.precoBase * 100);
 }
 
 export function editItem(item: OrderItem, edit: ItemEdit, products: Map<string, EditProduct>, config: ServerCheckoutConfig): OrderItem {

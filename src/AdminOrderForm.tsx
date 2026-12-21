@@ -30,10 +30,11 @@ function ProdutoResumo({ produto, feminino }: { produto: DbProduto; feminino?: b
   );
 }
 
-export function BuscaProduto({ produtos, inicial, onSelect }: {
+export function BuscaProduto({ produtos, inicial, onSelect, mensagemVazia = "Nenhum produto encontrado." }: {
   produtos: DbProduto[];
   inicial: boolean;
   onSelect: (produto: DbProduto) => void;
+  mensagemVazia?: string;
 }) {
   const [busca, setBusca] = useState("");
   const [limite, setLimite] = useState(20);
@@ -50,7 +51,7 @@ export function BuscaProduto({ produtos, inicial, onSelect }: {
       </label>
       {(inicial || busca.trim()) && (
         <div className="mt-2 max-h-64 divide-y divide-border overflow-y-auto rounded-md border border-border">
-          {resultados.length === 0 && <p className="p-4 text-sm text-text-muted">Nenhum produto encontrado.</p>}
+          {resultados.length === 0 && <p className="p-4 text-sm text-text-muted">{mensagemVazia}</p>}
           {resultados.slice(0, limite).map((produto) => (
             <button key={produto.id} type="button" className="flex w-full cursor-pointer items-center justify-between gap-2 p-2 text-left hover:bg-bg-base"
               onClick={() => { onSelect(produto); setBusca(""); setLimite(20); }}>

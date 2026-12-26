@@ -6,7 +6,7 @@ import { useCart } from "./CartContext";
 import ImageCarousel from "./ImageCarousel";
 import ImageLightbox from "./ImageLightbox";
 import { ProductSizeGuide } from "./SizeChart";
-import { catalogTitle, relatedProductsFor } from "./lib/catalogDisplay";
+import { relatedProductsFor } from "./lib/catalogDisplay";
 import pixLogo from "./assets/pix.svg";
 import { slugify } from "./lib/utils";
 import { blackFridayPrintLabel } from "./lib/promotionLabels";
@@ -721,7 +721,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
                     />
                   </div>
                    <div className="flex flex-1 flex-col p-3 transition-colors duration-200 group-hover:bg-accent/5 group-focus-visible:bg-accent/5">
-                     <h3 className="min-h-10 line-clamp-2 font-semibold text-sm leading-5 text-text-main transition-colors duration-200 group-hover:text-accent group-focus-visible:text-accent">{catalogTitle(related)}</h3>
+                     <h3 className="wrap-anywhere font-semibold text-sm leading-5 text-text-main transition-colors duration-200 group-hover:text-accent group-focus-visible:text-accent">{related.nome}</h3>
                     <p className="mt-2 text-sm font-bold text-accent">
                       {formatarMoeda(relatedPriceInfo.promo ?? relatedPriceInfo.base)}
                     </p>

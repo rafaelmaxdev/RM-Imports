@@ -24,8 +24,33 @@ describe("rendered storefront", () => {
     const page = renderToStaticMarkup(h(MemoryRouter, {}, h(Loja, props)));
     expect(page).toContain('type="search"');
     expect(page.indexOf('type="search"')).toBeLessThan(page.indexOf('id="catalogo"'));
-    expect(page).toContain("Sport Recife · Casa");
-    expect(page).toContain("Sport Recife · Fora");
+    for (const product of produtos) expect(page).toContain(">" + product.nome + "</h3>");
+  });
+
+  it("keeps gender in the version tag without reserving extra rows", () => {
+    const cards = [produtos[0], { ...produtos[1], feminino: false }];
+    const page = renderToStaticMarkup(h(MemoryRouter, {}, h(Loja, { ...props, produtos: cards })));
+    const grid = page.slice(page.indexOf('id="catalogo"'));
+    expect(grid).toContain(">Torcedor (F e M)</span>");
+    expect(grid).toContain(">Torcedor</span>");
+    expect(grid).toContain(">2026/2027</span>");
+    expect(grid).not.toContain("Masculino e feminino");
+    expect(grid).not.toContain("Sob encomenda");
+    expect(grid).not.toMatch(/<h3[^>]*(line-clamp|h-\[2\.6em\])/);
+  });
+
+  it("keeps the discount above the price when the row mixes regular and sale items", () => {
+    const sale = { ...produtos[1], promocao: true, promocao_tipo: "porcentagem" as const, promocao_valor: 15 };
+    const page = renderToStaticMarkup(h(MemoryRouter, {}, h(Loja, { ...props, produtos: [produtos[0], sale] })));
+    const card = page.slice(page.indexOf(">" + sale.nome + "</h3>"));
+    expect(card).toMatch(/>15% OFF<.*>R\$.*line-through/);
+  });
+
+  it("shows the team, year, edition and player in the visible NBA title", () => {
+    const nome = "Regata Miami Heat 2026/2027 Icon Preta — Herro #14";
+    const nba = { ...produtos[0], nome, time: "Miami Heat", liga: "NBA", tipo: "NBA", feminino: false };
+    const page = renderToStaticMarkup(h(MemoryRouter, {}, h(Loja, { ...props, produtos: [nba] })));
+    expect(page).toContain(">" + nome + "</h3>");
   });
 
   it("opens the women's product with its matching size guide and size CTA", () => {

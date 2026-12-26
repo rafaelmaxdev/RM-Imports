@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { catalogTitle, relatedProductsFor } from "../lib/catalogDisplay";
+import { relatedProductsFor } from "../lib/catalogDisplay";
 import { nextPromotionDeadline } from "../hooks/usePromotionClock";
 import { sizeTablesFor } from "../sizeChartData";
 import { DEFAULT_CONFIG } from "../types";
@@ -13,18 +13,6 @@ const sport: DbProduto = {
 };
 
 describe("catalog cards", () => {
-  it("distinguishes home, away and retro kits without changing custom names", () => {
-    expect(catalogTitle(sport)).toBe("Sport Recife · Casa");
-    expect(catalogTitle({ ...sport, nome: sport.nome.replace("Casa", "Fora") })).toBe("Sport Recife · Fora");
-    expect(catalogTitle({ ...sport, tipo: "Retrô", nome: "Camisa Sport Recife 2026/2027 Retrô (Terceira)" })).toBe("Sport Recife · Terceira");
-    expect(catalogTitle({ ...sport, nome: "Sport 120 anos" })).toBe("Sport 120 anos");
-  });
-
-  it("puts the NBA player and number before the edition", () => {
-    const regata = { ...sport, time: "Miami Heat", tipo: "NBA", nome: "Regata Miami Heat 2026/2027 Icon Preta — Herro #14" };
-    expect(catalogTitle(regata)).toBe("Herro #14 · Icon Preta");
-  });
-
   it("prioritizes other models for the same team and rotates ties after the current product", () => {
     const items = [
       { ...sport, id: "a" }, sport, { ...sport, id: "b" },

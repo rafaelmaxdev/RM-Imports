@@ -2,7 +2,6 @@ import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode } fro
 import { createPortal } from "react-dom";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { saveCatalogPosition } from "./lib/catalogPosition";
-import { catalogTitle } from "./lib/catalogDisplay";
 
 const META_DESC = "RM Imports — Camisas de time e outros importados. Frete grátis em Bezerros-PE.";
 const CURRENT_TIME = Date.now();
@@ -1222,6 +1221,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
           {produtosFiltrados.slice(0, visibleCount).map((p, index) => {
             const priceInfo = getPrecoProduto(p.tipo, config, p.preco_customizado, (p.promocao_tipo as PromocaoTipo) ?? undefined, p.promocao_valor, p.time, p.temporada, p.id);
             const { base, promo, emPromocao, badge, discountLabel } = priceInfo;
+            const promoLabel = emPromocao ? discountLabel || badge : null;
             const printLabel = blackFriday ? blackFridayPrintLabel(p) : null;
             const productImages = parseImageUrls(p.imagem_urls);
             const productImage = productImages.length > 0
@@ -1273,34 +1273,33 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                 </div>
 
                 <div className="flex flex-1 flex-col p-3 sm:p-4">
-                  <h3 className="line-clamp-2 h-[2.6em] text-sm font-bold leading-[1.3] text-text-main sm:text-[0.95rem]" title={p.nome}>
-                    {catalogTitle(p)}
+                  <h3 className="text-xs font-bold leading-[1.3] text-text-main wrap-anywhere sm:text-[0.95rem]">
+                    {p.nome}
                   </h3>
 
-                  <div className="mb-2 mt-1 flex flex-wrap gap-1 text-[11px] font-medium leading-snug text-text-muted">
-                    <span title={p.tipo}>
-                      {p.tipo === "NBA" ? p.time : TIPO_SHORT[p.tipo] || p.tipo}
+                  <div className="my-2 flex flex-wrap gap-1 sm:gap-2">
+                    <span className="rounded-md bg-primary/7 px-1 py-1 text-[9px] font-bold text-primary sm:px-2 sm:text-[10px]" title={p.tipo}>
+                      {TIPO_SHORT[p.tipo] || p.tipo}{p.feminino ? " (F e M)" : ""}
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span title={p.temporada}>
+                    <span className="rounded-md bg-primary/7 px-1 py-1 text-[9px] font-bold text-primary sm:px-2 sm:text-[10px]" title={p.temporada}>
                       {p.temporada}
                     </span>
-                    {p.feminino && <span className="basis-full">{filtroGenero === "feminino" ? "Feminino" : filtroGenero === "masculino" ? "Masculino" : "Masculino e feminino"}</span>}
                   </div>
 
                   <div className="mt-auto">
-                    <div className="flex min-h-[1.5rem] flex-wrap items-baseline gap-x-1 sm:gap-x-2">
-                        <span className="text-base font-black tracking-tight text-accent sm:text-xl">{formatarPreco(promo ?? base)}</span>
-                        {promo != null && (
-                          <span className="text-text-muted text-[10px] sm:text-sm line-through">{formatarPreco(base)}</span>
+                    {(promoLabel || printLabel) && (
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        {promoLabel && (
+                          <span className="inline-block text-[9px] sm:text-[10px] font-extrabold px-1.5 py-0.5 bg-accent/15 text-accent rounded-sm uppercase tracking-wider">{promoLabel}</span>
+                        )}
+                        {printLabel && <span className="text-[10px] font-medium text-text-muted sm:text-xs">{printLabel}</span>}
+                      </div>
+                    )}
+                    <div className="flex min-h-[1.5rem] flex-wrap-reverse items-baseline gap-x-1 whitespace-nowrap sm:gap-x-2">
+                      <span className="text-base font-black tracking-tight text-accent sm:text-xl">{formatarPreco(promo ?? base)}</span>
+                      {promo != null && (
+                        <span className="text-text-muted text-[10px] sm:text-sm line-through">{formatarPreco(base)}</span>
                       )}
-                    </div>
-                    <div className="flex min-h-[1rem] flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:min-h-[1.25rem]">
-                      <span className="text-[11px] font-medium text-text-muted">Sob encomenda</span>
-                      {emPromocao && badge && (
-                        <span className="inline-block text-[9px] sm:text-[10px] font-extrabold px-1.5 py-0.5 bg-accent/15 text-accent rounded-sm uppercase tracking-wider">{discountLabel || badge}</span>
-                      )}
-                      {printLabel && <span className="text-[10px] font-medium text-text-muted sm:text-xs">{printLabel}</span>}
                     </div>
                   </div>
 

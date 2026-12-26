@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { getEstoquePublico, getProdutosByIds, parseImageUrls } from "./lib/db";
 import { ProductSizeGuide } from "./SizeChart";
-import { catalogTitle } from "./lib/catalogDisplay";
 import type { DbProduto } from "./lib/db";
 import type { EstoqueItem, LojaConfig, PromocaoTipo, CachedImageMap, CartItem } from "./types";
 import { useCart } from "./CartContext";
@@ -797,8 +796,8 @@ export default function ProntaEntrega({ config }: { config: LojaConfig }) {
 
                   {/* Info */}
                   <div className="p-2.5 sm:p-4 flex flex-col flex-1">
-                    <div className="font-semibold text-sm sm:text-[0.95rem] mb-1 sm:mb-2 line-clamp-2 min-h-[2.5em] sm:min-h-[2.6em]" title={p.nome}>
-                      {catalogTitle(p)}
+                    <div className="font-semibold text-xs sm:text-[0.95rem] mb-1 sm:mb-2 wrap-anywhere">
+                      {p.nome}
                     </div>
 
                     {/* Tags */}

@@ -8,10 +8,19 @@ export function bearerToken(header: string | undefined): string | null {
   return token || null;
 }
 
-export async function isAdminToken(supabase: SupabaseClient, token: string | null): Promise<boolean> {
-  if (!token) return false;
+export async function checkAdminToken(supabase: SupabaseClient, token: string | null) {
+  if (!token) return { status: 401, isAdmin: false };
   const { data: { user }, error } = await supabase.auth.getUser(token);
-  return !error && user?.app_metadata?.role === "admin";
+  if (error) {
+    const invalid = error.status === 401 || error.status === 403 || error.code === "bad_jwt";
+    return { status: invalid ? 401 : 503, isAdmin: false };
+  }
+  if (!user) return { status: 401, isAdmin: false };
+  return { status: 200, isAdmin: user.app_metadata?.role === "admin" };
+}
+
+export async function isAdminToken(supabase: SupabaseClient, token: string | null): Promise<boolean> {
+  return (await checkAdminToken(supabase, token)).isAdmin;
 }
 
 export function createOrderAccessToken(orderId: string, secret: string): string {

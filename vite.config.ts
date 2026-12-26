@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 import { devApiEnvironment, devHandlerPath } from "./server/lib/dev-environment.ts";
+import { bearerToken, checkAdminToken } from "./server/lib/security.ts";
 import { imageReferer } from "./server/lib/image-variants.ts";
 import { fetchImage } from "./server/lib/image-fetch.ts";
 
@@ -90,6 +91,14 @@ function devApiPlugin(): Plugin {
         if (!route) return response.status(404).json({ error: "Rota local desconhecida." });
         try {
           if (!env) {
+            // Check the signed-in user without enabling service-role routes or the cancellation job.
+            if (url.pathname === "/api/check-admin" && !url.search && req.method === "GET"
+                && development.VITE_SUPABASE_URL && development.VITE_SUPABASE_ANON_KEY) {
+              const { createClient } = await import("@supabase/supabase-js");
+              const client = createClient(development.VITE_SUPABASE_URL, development.VITE_SUPABASE_ANON_KEY);
+              const { status, isAdmin } = await checkAdminToken(client, bearerToken(req.headers.authorization));
+              return response.status(status).json({ isAdmin });
+            }
             if (url.pathname === "/api/image" && req.method === "GET") {
               const source = url.searchParams.get("url") || "";
               const photo = await fetchImage(source, ["yupoo.com"], { Referer: imageReferer(source) });

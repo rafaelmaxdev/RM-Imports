@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { createClient } from "@supabase/supabase-js";
-import { bearerToken, isAdminToken } from "../server/lib/security.js";
+import { bearerToken, checkAdminToken } from "../server/lib/security.js";
 import { reconcilePendingPayment } from "../server/lib/payment-reconciliation.js";
 import { PAYMENT_WINDOW_MS } from "../server/lib/payment-window.js";
 
@@ -57,9 +57,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
   try {
-    const isAdmin = await isAdminToken(supabase, bearerToken(req.headers.authorization));
-    return res.status(200).json({ isAdmin });
+    const { status, isAdmin } = await checkAdminToken(supabase, bearerToken(req.headers.authorization));
+    return res.status(status).json({ isAdmin });
   } catch {
-    return res.status(200).json({ isAdmin: false });
+    return res.status(503).json({ error: "Não foi possível verificar o acesso." });
   }
 }

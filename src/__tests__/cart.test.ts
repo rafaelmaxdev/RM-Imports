@@ -1,12 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { calcularPreco, formatarMoeda, DEFAULT_CONFIG, ADICIONAL_TAMANHO, precoPersonalizacao } from "../types";
 import type { LojaConfig, PromocaoTipo } from "../types";
+import { calculateCartPrices } from "../../server/lib/checkout";
 
 /**
  * Cart pricing tests.
  *
- * The cart's `total` is a simple sum of each item's `preco` field.
- * The **real logic** lives in `calcularPreco()` which determines that `preco`.
+ * Single-unit display prices and the quantity offers shared by cart and checkout.
  * These tests cover the combination of:
  *   - Base price by product type (categoria)
  *   - Size surcharges (G2, G3)
@@ -87,20 +87,19 @@ describe("Cart pricing: personalization", () => {
     expect(price).toBe(169.90 + ADICIONAL_TAMANHO["G3"] + precoPersonalizacao("Jogador"));
   });
 
-  it("uses R$20 personalization for all types", () => {
+  it("uses R$20 personalization for Torcedor", () => {
     expect(precoPersonalizacao("Torcedor")).toBe(20.00);
     expect(calcularPreco("Torcedor", "M", true)).toBe(DEFAULT_CONFIG.precos_base.Torcedor + 20.00);
   });
 
-  it("uses R$20 personalization for Manga Longa Torcedor", () => {
-    expect(precoPersonalizacao("Manga Longa Torcedor")).toBe(20.00);
+  it("uses R$25 personalization for Manga Longa Torcedor", () => {
+    expect(precoPersonalizacao("Manga Longa Torcedor")).toBe(25.00);
   });
 
-  it("uses R$20 personalization for other types", () => {
-    expect(precoPersonalizacao("Jogador")).toBe(20.00);
-    expect(precoPersonalizacao("Retrô")).toBe(20.00);
-    expect(precoPersonalizacao("Polo")).toBe(20.00);
-    expect(precoPersonalizacao("NBA")).toBe(20.00);
+  it("uses R$25 personalization for other customizable types", () => {
+    expect(precoPersonalizacao("Jogador")).toBe(25.00);
+    expect(precoPersonalizacao("Retrô")).toBe(25.00);
+    expect(precoPersonalizacao("NBA")).toBe(25.00);
   });
 });
 
@@ -233,13 +232,50 @@ describe("Cart pricing: multi-item totals", () => {
     expect(total).toBe(159.90 + 169.90);
   });
 
-  it("sums items with leve_3_pague_2 (uses base price)", () => {
-    const total = cartTotal([
-      { tipo: "Torcedor", tamanho: "M", personalizado: false, promoTipo: "leve_3_pague_2" },
-      { tipo: "Torcedor", tamanho: "M", personalizado: false, promoTipo: "leve_3_pague_2" },
-      { tipo: "Torcedor", tamanho: "M", personalizado: false, promoTipo: "leve_3_pague_2" },
-    ]);
-    expect(total).toBe(DEFAULT_CONFIG.precos_base.Torcedor * 3);
+  it.each([
+    ["leve_3_pague_2", 1, 14990],
+    ["leve_3_pague_2", 2, 29980],
+    ["leve_3_pague_2", 3, 29980],
+    ["leve_3_pague_2", 4, 44970],
+    ["leve_3_pague_2", 6, 59960],
+    ["leve_pague", 1, 14990],
+    ["leve_pague", 2, 14990],
+    ["leve_pague", 3, 29980],
+    ["leve_pague", 4, 29980],
+  ] as const)("%s gives the correct cart total for %i units", (promo, count, cents) => {
+    const items = Array.from({ length: count }, () => ({ productId: "a", tamanho: "M", personalizado: false }));
+    const products = new Map([["a", { tipo: "Torcedor", promocao_tipo: promo }]]);
+    const prices = calculateCartPrices(items, products, { ...DEFAULT_CONFIG, desconto_global: 10 });
+    expect(prices.reduce((sum, p) => sum + Math.round(p!.preco * 100), 0)).toBe(cents);
+    const size = promo === "leve_pague" ? 2 : 3;
+    expect(prices.filter(p => p?.groupComplete)).toHaveLength(count - count % size);
+  });
+
+  it("groups only identical products, charges extras, and resets after removal", () => {
+    const item = { productId: "a", tamanho: "M", personalizado: false };
+    const product = { tipo: "Torcedor", promocao_tipo: "leve_pague" };
+    const products = new Map([["a", product], ["b", product]]);
+    const extra = { ...item, tamanho: "G2", personalizado: true, prontaEntrega: true, preco: 0 };
+    const lines = [item, { ...item, productId: "b" }, extra];
+    const prices = calculateCartPrices(lines, products, DEFAULT_CONFIG);
+    expect(prices.map((p) => p?.preco)).toEqual([149.9, 149.9, 50]);
+    expect(prices.map(p => p?.groupComplete)).toEqual([true, undefined, true]);
+    expect(prices[2]?.precoBase).toBe(199.9);
+    expect(calculateCartPrices(lines.slice(1), products, DEFAULT_CONFIG)[1]?.preco).toBe(199.9);
+    expect(calculateCartPrices(lines, products, { ...DEFAULT_CONFIG, black_friday: "manual" })[2])
+      .toEqual({ preco: 149.92, precoBase: 179.90 });
+  });
+
+  it("honors the expiration instant for saved cart amounts and keeps the fixed print charge", () => {
+    const item = { productId: "a", tamanho: "M", personalizado: false };
+    const end = "2026-12-01T03:00:00Z";
+    const cfg = { ...DEFAULT_CONFIG, desconto_global: 10, desconto_global_ends_at: end };
+    const products = new Map([["a", { tipo: "Torcedor" }]]);
+    expect(calculateCartPrices([item], products, cfg, Date.parse(end) - 1)[0]?.preco).toBe(134.91);
+    expect(calculateCartPrices([item], products, cfg, Date.parse(end))[0]?.preco).toBe(149.90);
+    const id = "f9f2a258-ee87-56f3-af71-670f7d7d9c92";
+    const pair = new Map([["a", { id, tipo: "Torcedor", promocao_tipo: "leve_pague" }]]);
+    expect(calculateCartPrices([item, item], pair, DEFAULT_CONFIG)[1]?.preco).toBe(20);
   });
 
   it("five items with various sizes, personalization, and promos", () => {

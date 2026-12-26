@@ -33,6 +33,7 @@ export function editItem(item: OrderItem, edit: ItemEdit, products: Map<string, 
   const changedPrint = edit.nomePersonalizado !== item.nomePersonalizado || edit.numeroPersonalizado !== item.numeroPersonalizado;
   if (!changedVariant && !changedPrint) return item;
   if (item.prontaEntrega) throw new Error("Não é possível alterar uma peça reservada no estoque.");
+  if (changedProduct && item.quantityGroup) throw new Error("A promoção por quantidade exige o mesmo modelo.");
   const next = { ...item };
   if (changedVariant) {
     const product = edit.productId && products.get(edit.productId);

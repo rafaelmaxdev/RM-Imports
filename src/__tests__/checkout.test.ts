@@ -55,6 +55,15 @@ describe("Coupon application", () => {
     expect(total).toBe(80);
   });
 
+  it("arredonda meio centavo no desconto antes da subtração, como reservar_cupom", () => {
+    expect(aplicarCupom(149.90, { ...cupomPorcentagem, valor: 15 }, 149.90)).toBe(127.41);
+    expect(aplicarCupom(100.04, { ...cupomPorcentagem, valor: 12.5 }, 100.04)).toBe(87.53);
+  });
+
+  it("respeita o desconto máximo de um cupom fixo, como reservar_cupom", () => {
+    expect(aplicarCupom(100, { ...cupomFixo, desconto_maximo: 15 }, 100)).toBe(85);
+  });
+
   it("desconto fixo não fica negativo", () => {
     const total = aplicarCupom(10, cupomFixo);
     expect(total).toBe(0);

@@ -1,3 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 export interface MercadoPagoPaymentCandidate {
   id: unknown;
   status: unknown;
@@ -94,4 +96,63 @@ export function creditReleasePeriod(
   if (days <= 1) return "immediate";
   if (days <= 14) return "14_days";
   return "30_days";
+}
+
+// Only a complete search containing no active attempts is evidence that a
+// pending order can expire. A missing page, invalid payment or outage is not.
+export async function reconcilePendingPayment(
+  db: SupabaseClient,
+  accessToken: string | undefined,
+  order: Record<string, unknown>,
+): Promise<"reload" | "unpaid" | "defer"> {
+  const total = Number(order.total);
+  const id = order.id;
+  if (!accessToken || order.status !== "pendente" || typeof id !== "string" ||
+      !/^UL-[A-Z2-9]{8}$/.test(id) || !Number.isFinite(total) || total <= 0) return "defer";
+
+  try {
+    const response = await fetch(
+      `https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(id)}&sort=date_created&criteria=desc&limit=50`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (!response.ok) throw new Error("Mercado Pago request failed");
+    const payload: unknown = await response.json();
+    if (!isRecord(payload) || !Array.isArray(payload.results)) return "defer";
+    const payment = findApprovedPayment(payload.results, id, total);
+    if (!payment) {
+      const { paging, results } = payload;
+      const complete = isRecord(paging) && paging.offset === 0 && paging.total === results.length;
+      return complete && results.every((attempt) =>
+        isRecord(attempt) && attempt.external_reference === id &&
+        (attempt.status === "cancelled" || attempt.status === "rejected"),
+      ) ? "unpaid" : "defer";
+    }
+
+    const change: Record<string, unknown> = { status: "pago", mp_payment_id: String(payment.id) };
+    const method = mapMercadoPagoPaymentType(payment.payment_type_id);
+    if (method) change.payment_method = method;
+    const period = creditReleasePeriod(payment);
+    if (period) change.credit_release_period = period;
+    const apply = () => db.from("pedidos").update(change)
+      .eq("id", id).eq("status", "pendente").eq("total", total)
+      .select("id,cupom_id").maybeSingle();
+    let result = await apply();
+    if (period && isMissingCreditReleasePeriodColumn(result.error)) {
+      delete change.credit_release_period;
+      result = await apply();
+    }
+    if (result.error) throw result.error;
+    if (result.data?.cupom_id) {
+      const { error } = await db.rpc("finalizar_uso_cupom", { p_pedido_id: id, p_status: "confirmado" });
+      if (error) console.warn("[order] coupon confirmation failed");
+    }
+    // No updated row means another writer intervened, e.g. the webhook.
+    return "reload";
+  } catch {
+    console.warn("[order] payment reconciliation unavailable");
+    return "defer";
+  }
 }

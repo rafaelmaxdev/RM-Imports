@@ -6,12 +6,11 @@ import Footer from "./Footer";
 import WhatsAppButton from "./WhatsAppButton";
 import { CartProvider, useCart } from "./CartContext";
 import useBodyScrollLock from "./hooks/useBodyScrollLock";
-import { getProdutos, getLojaConfig, getAdminLojaConfig } from "./lib/db";
+import { getProdutos, getAdminLojaConfig, invalidateCatalog } from "./lib/db";
 import type { DbProduto } from "./lib/db";
 import type { OrderAddress, LojaConfig, PaymentMethod } from "./types";
-import { DEFAULT_CONFIG, formatarMoeda } from "./types";
-import { isBlackFridayActive } from "../server/lib/promotions";
-import { clearCache } from "./lib/cache";
+import { formatarMoeda } from "./types";
+import { useStoreData } from "./hooks/useStoreData";
 import { supabase } from "./lib/supabase";
 import rmImportsLogo from "./assets/rm-imports-logo-transparent.png";
 import "./index.css";
@@ -77,14 +76,13 @@ function LoadingSkeleton() {
 }
 
 function AppContent() {
-  const [produtos, setProdutos] = useState<DbProduto[]>([]);
-  const [config, setConfig] = useState<LojaConfig>(DEFAULT_CONFIG);
-  const [loading, setLoading] = useState(true);
   const [showCart, setShowCart] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const navigate = useNavigate();
-  const { cart, createOrder, lastAddedItem, dismissAddedItem, total, syncBlackFridayPrices } = useCart();
+  const { cart, createOrder, lastAddedItem, dismissAddedItem, total, syncPrices } = useCart();
   const location = useLocation();
+  const { produtos, setProdutos, config, setConfig, loading, failed, retry, ready } = useStoreData(location.pathname, showCart);
+  const previousPath = useRef("");
   const catalogPosition = location.pathname === "/"
     ? getCatalogPosition(location.key, location.state?.catalogKey)
     : undefined;
@@ -111,12 +109,14 @@ function AppContent() {
   useEffect(() => {
     if (loading) return;
 
+    const sameCatalog = previousPath.current === "/" && location.pathname === "/";
+    previousPath.current = location.pathname;
     const frame = window.requestAnimationFrame(() => {
       if (catalogPosition) {
         window.scrollTo({ top: catalogPosition.scrollY, behavior: "instant" });
       } else if (location.hash) {
         document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "start" });
-      } else {
+      } else if (!sameCatalog) {
         window.scrollTo({ top: 0, behavior: "instant" });
       }
     });
@@ -125,42 +125,12 @@ function AppContent() {
   }, [location.pathname, location.hash, loading, catalogPosition]);
 
   useEffect(() => {
-    Promise.all([
-      getProdutos().then(setProdutos).catch(console.error),
-      getLojaConfig(true).then(setConfig).catch(console.error),
-    ]).finally(() => setLoading(false));
-  }, []);
-
-  const isAdmin = location.pathname === "/admin";
-  useEffect(() => {
-    if (loading || isAdmin) return;
-    function refresh() {
-      getLojaConfig(true).then(setConfig).catch(console.error);
-    }
-    if (showCart) refresh();
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [isAdmin, loading, showCart]);
-
-  useEffect(() => {
-    if (loading) return;
-    let timer: number | undefined;
-    function syncPrices() {
-      const now = Date.now();
-      const active = isBlackFridayActive(config.black_friday, now);
-      syncBlackFridayPrices(produtos, config, active);
-      if (active && config.black_friday && config.black_friday !== "manual") {
-        const remaining = Date.parse(config.black_friday) - now;
-        timer = window.setTimeout(syncPrices, Math.min(remaining, 2_147_483_647));
-      }
-    }
-    syncPrices();
-    return () => window.clearTimeout(timer);
-  }, [config, loading, produtos, syncBlackFridayPrices]);
+    if (ready && produtos.length) syncPrices(produtos, config);
+  }, [ready, produtos, config, syncPrices]);
 
   async function handleCheckout(endereco: OrderAddress, paymentMethod: PaymentMethod, cupom?: { codigo: string; desconto: number }): Promise<void> {
     const order = await createOrder(endereco, paymentMethod, cupom).catch((error: unknown) => {
-      void getLojaConfig(true).then(setConfig).catch(console.error);
+      retry();
       throw error;
     });
     if (!order) throw new Error("Não foi possível criar o pedido.");
@@ -242,7 +212,19 @@ function AppContent() {
         </div>
       )}
       <main id="main-content" className="flex-1">
-        {loading ? (
+        {failed && !loading && (
+          <div role="status" className="bg-amber-50 px-4 py-3 text-center text-sm text-amber-950">
+            Não foi possível atualizar os produtos e preços.{" "}
+            <button type="button" className="font-semibold underline" onClick={retry}>Tentar novamente</button>
+          </div>
+        )}
+        {failed && loading ? (
+          <div role="alert" className="mx-auto max-w-md px-5 py-16 text-center">
+            <h1 className="text-xl font-bold text-primary">Não conseguimos carregar a loja</h1>
+            <p className="mt-2 text-text-muted">Confira sua conexão e tente novamente.</p>
+            <button className="mt-5 rounded-xl bg-primary px-5 py-3 font-bold text-white" onClick={retry}>Tentar novamente</button>
+          </div>
+        ) : loading ? (
           <LoadingSkeleton />
         ) : (
           <Suspense fallback={<LoadingSkeleton />}>
@@ -395,7 +377,11 @@ function AdminPanel({
   const [exportingCSV, setExportingCSV] = useState(false);
 
   useEffect(() => {
-    getAdminLojaConfig().then(setConfig).catch((error) => console.error("Erro ao carregar configuração administrativa:", error));
+    let active = true;
+    getAdminLojaConfig().then(data => {
+      if (active) setConfig(data);
+    }).catch((error) => console.error("Erro ao carregar configuração administrativa:", error));
+    return () => { active = false; };
   }, [setConfig]);
 
   async function handleExportCSV() {
@@ -429,30 +415,23 @@ function AdminPanel({
   async function handlePrecacheAll() {
     if (precacheLoading) return;
     setPrecacheLoading(true);
-    setPrecacheStatus("Cacheando imagens... Isso pode levar alguns minutos.");
+    setPrecacheStatus("Preparando imagens…");
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
-      if (!token) throw new Error("Não autenticado");
-      const res = await fetch("/api/precache", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`,
-        },
-        body: JSON.stringify({ batch: true }),
+      const { precacheImages } = await import("./lib/precache");
+      const data = await precacheImages(supabase, undefined, (counts, paused) => {
+        const checked = counts.totalCached + counts.totalSkipped + counts.totalFailed;
+        const status = paused ? "Pausa automática. A preparação será retomada em instantes." : "Preparando imagens…";
+        setPrecacheStatus(`${status} Produtos verificados até agora: ${checked}. Falhas: ${counts.totalFailed}.`);
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      setPrecacheStatus(`Produtos atualizados: ${data.totalCached}. Sem alterações: ${data.totalSkipped}. Com falhas: ${data.totalFailed}.` +
+        (data.totalFailed ? " Clique em Preparar imagens para tentar novamente." : ""));
 
-      setPrecacheStatus(`✅ ${data.totalCached || 0} produtos processados.${data.totalSkipped > 0 ? ` (${data.totalSkipped} já estavam cacheados)` : ""}`);
-
-      clearCache("produtos");
+      invalidateCatalog();
       const updated = await getProdutos();
       setProdutos(updated);
     } catch (err) {
       console.error("Pre-cache error:", err);
-      setPrecacheStatus("❌ Erro ao cachear imagens. Tente novamente.");
+      setPrecacheStatus("Preparação interrompida. Clique em Preparar imagens para retomar.");
     } finally {
       setPrecacheLoading(false);
     }
@@ -494,7 +473,7 @@ function AdminPanel({
       </div>
 
       {precacheStatus && (
-        <div className="mb-4 p-3 bg-card-bg rounded-md border border-border text-sm text-text-main">
+        <div role="status" className="mb-4 p-3 bg-card-bg rounded-md border border-border text-sm text-text-main">
           {precacheStatus}
         </div>
       )}

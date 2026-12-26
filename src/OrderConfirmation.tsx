@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { getPedidoById } from "./lib/db";
 import type { Order } from "./types";
@@ -8,6 +8,9 @@ import { STATUS_CONFIG, PAYMENT_LABELS } from "./lib/status";
 import { getOrderAccessToken } from "./lib/orderAccess";
 import { track } from "@vercel/analytics";
 import { ensureMPDeviceScript, getMPDeviceSessionId } from "./lib/mpDevice";
+import { buildOrderTrackingLink, isValidTrackedOrderId } from "./lib/orderTracking";
+import { fulfillmentMessage, paymentView } from "./lib/orderPresentation";
+import { paymentDeadline } from "../server/lib/payment-window";
 
 const MP_PUBLIC_KEY = import.meta.env.VITE_MP_PUBLIC_KEY;
 if (MP_PUBLIC_KEY) initMercadoPago(MP_PUBLIC_KEY);
@@ -18,22 +21,36 @@ export default function OrderConfirmation() {
   const [searchParams] = useSearchParams();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
-  const [confirmed, setConfirmed] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [walletError, setWalletError] = useState<string | null>(null);
   const [walletReady, setWalletReady] = useState(false);
   const [creatingPreference, setCreatingPreference] = useState(false);
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
-  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Check if redirected from MP with success status
   const mpStatus = searchParams.get("status");
   const mpCollectionStatus = searchParams.get("collection_status");
+  const view = paymentView(order?.status, mpStatus, mpCollectionStatus);
+  const trackingLink = isValidTrackedOrderId(id)
+    ? buildOrderTrackingLink(window.location.origin, id)
+    : "/meu-pedido";
+  const deadline = paymentDeadline(order?.created_at);
+  const isExpired = deadline === null || deadline <= now;
+
+  useEffect(() => {
+    if (order?.status !== "pendente" || deadline === null) return;
+    const delay = deadline - Date.now();
+    if (delay <= 0) {
+      setNow(Date.now());
+      return;
+    }
+    const timer = window.setTimeout(() => setNow(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [deadline, order?.status]);
 
   useEffect(() => {
     ensureMPDeviceScript();
   }, []);
 
-  const needsPayment = !!(order?.status === "pendente" && order?.payment_method && !confirmed);
+  const needsPayment = view === "pay" && !!order?.payment_method;
 
   // Only show Wallet if we actually have a preference ID
   const showWallet = needsPayment && !!order?.mp_preference_id;
@@ -45,7 +62,7 @@ export default function OrderConfirmation() {
 
   // Create a new MP preference on demand (fixes "recarregue a página" loop when preference creation failed)
   const createPreferenceIfNeeded = useCallback(async () => {
-    if (!order || order.mp_preference_id || creatingPreference) return;
+    if (!needsPayment || isExpired || !order || order.mp_preference_id || creatingPreference) return;
     setCreatingPreference(true);
     setPreferenceError(null);
     try {
@@ -74,24 +91,7 @@ export default function OrderConfirmation() {
     } finally {
       setCreatingPreference(false);
     }
-  }, [order, creatingPreference]);
-
-  // Check if order is expired (pending for more than 24 hours)
-  const isExpired = useMemo(() => {
-    if (!order || order.status !== "pendente") return false;
-    try {
-      // Parse "dd/mm/yyyy HH:MM" format
-      const [day, month, year] = order.data.split("/").map(Number);
-      const [hours, minutes] = order.hora.split(":").map(Number);
-      const orderDate = new Date(year, month - 1, day, hours, minutes);
-      const now = new Date();
-      const diffMs = now.getTime() - orderDate.getTime();
-      const diffHours = diffMs / (1000 * 60 * 60);
-      return diffHours > 24;
-    } catch {
-      return false;
-    }
-  }, [order]);
+  }, [order, creatingPreference, needsPayment, isExpired]);
 
   // Stable callbacks for Wallet brick — prevents infinite re-renders
   const handleWalletReady = useCallback(() => {
@@ -109,59 +109,55 @@ export default function OrderConfirmation() {
 
   useEffect(() => {
     if (!id) return;
-    getPedidoById(id)
-      .then((o) => {
-        setOrder(o);
-        // If MP redirected with approved status, or order already paid
-        if (["pago", "enviado_fornecedor", "em_producao", "a_caminho", "em_estoque", "em_entrega", "entregue"].includes(o?.status || "") || mpStatus === "approved" || mpCollectionStatus === "approved") {
-          setConfirmed(true);
-        }
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Auto-create MP preference if missing (fixes "recarregue a página" loop)
-  useEffect(() => {
-    if (!order || order.mp_preference_id || creatingPreference || order.status !== "pendente" || !order.payment_method) return;
-    // Async synchronization with the external payment provider.
-    createPreferenceIfNeeded();
-  }, [order?.id, order?.mp_preference_id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Poll for status updates when order is pending
-  // Stop polling when Wallet is mounted and ready (prevents Wallet remount loop)
-  useEffect(() => {
-    if (!id || confirmed || walletReady) return;
-
-    pollingRef.current = setInterval(async () => {
-      try {
-        const o = await getPedidoById(id);
-        if (o) {
-          setOrder(o);
-          if (["pago", "enviado_fornecedor", "em_producao", "a_caminho", "em_estoque", "em_entrega", "entregue"].includes(o.status)) {
-            setConfirmed(true);
-          } else if (o.status === "cancelado" || o.status === "reembolsado") {
-            setConfirmed(false);
-            if (pollingRef.current) clearInterval(pollingRef.current);
-          }
-        }
-      } catch {
-        // ignore polling errors
-      }
-    }, 3000);
-
+    let stopped = false;
+    let timer: number;
+    const checking = paymentView("pendente", mpStatus, mpCollectionStatus) === "checking";
+    let delay = checking ? 3000 : 15000;
+    function resume() {
+      if (document.hidden || stopped || !id) return;
+      document.removeEventListener("visibilitychange", resume);
+      void refresh(id);
+    }
+    async function refresh(orderId: string, first = false) {
+      const fresh = await getPedidoById(orderId).catch(() => null);
+      if (stopped) return;
+      // Do not remount the wallet while the same pending order is displayed.
+      if (first || (fresh && fresh.status !== "pendente")) setOrder(fresh);
+      setLoading(false);
+      if (first && !fresh) return;
+      if (fresh && fresh.status !== "pendente") return;
+      if (!checking && fresh && (paymentDeadline(fresh.created_at) ?? 0) <= Date.now()) return;
+      timer = window.setTimeout(() => {
+        if (document.hidden) document.addEventListener("visibilitychange", resume);
+        else void refresh(orderId);
+      }, delay);
+      delay = Math.min(delay * 2, 30000);
+    }
+    void refresh(id, true);
     return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current);
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
     };
-  }, [id, confirmed, walletReady]);
+  }, [id, mpStatus, mpCollectionStatus]);
 
   useEffect(() => {
-    if (!order || !["pago", "enviado_fornecedor", "em_producao", "a_caminho", "em_estoque", "em_entrega", "entregue"].includes(order.status)) return;
+    if (needsPayment && !isExpired && !order?.mp_preference_id && !preferenceError) {
+      void createPreferenceIfNeeded();
+    }
+  }, [createPreferenceIfNeeded, needsPayment, isExpired, order?.mp_preference_id, preferenceError]);
+
+  useEffect(() => {
+    if (!order || view !== "confirmed") return;
     const eventKey = `purchase_tracked_${order.id}`;
-    if (sessionStorage.getItem(eventKey)) return;
-    track("purchase_confirmed", { order_id: order.id, value: order.total, item_count: order.itens.length });
-    sessionStorage.setItem(eventKey, "1");
-  }, [order]);
+    try {
+      if (sessionStorage.getItem(eventKey)) return;
+      track("purchase_confirmed", { order_id: order.id, value: order.total, item_count: order.itens.length });
+      sessionStorage.setItem(eventKey, "1");
+    } catch {
+      // Blocked storage must not interrupt confirmation.
+    }
+  }, [order, view]);
 
   if (loading) {
     return (
@@ -184,7 +180,9 @@ export default function OrderConfirmation() {
   if (!order) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6">
-        <h2 className="text-xl text-primary mb-4">Pedido não encontrado</h2>
+        <h2 className="text-xl text-primary mb-2">Não foi possível consultar o pedido</h2>
+        <p className="mb-4 text-sm text-text-muted">Confira o número do pedido em “Meu pedido”.</p>
+        <a href={trackingLink} className="mb-4 block font-bold text-primary underline">Consultar meu pedido</a>
         <button
           className="px-6 py-3 text-base font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90"
           onClick={() => navigate("/")}
@@ -199,7 +197,7 @@ export default function OrderConfirmation() {
   const statusInfo = STATUS_CONFIG[order.status] || STATUS_CONFIG.pendente;
 
   // ── Payment confirmed screen ──
-  if (confirmed || ["pago", "enviado_fornecedor", "em_producao", "a_caminho", "em_estoque", "em_entrega", "entregue"].includes(order.status)) {
+  if (view === "confirmed") {
     const econTotal = order.itens.reduce((sum, item) => sum + ((item.precoBase ?? item.preco) - item.preco), 0);
     return (
       <div className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
@@ -218,7 +216,9 @@ export default function OrderConfirmation() {
                 <span className="font-bold text-primary break-all">{order.id}</span>
                 <span className="ml-2 text-xs text-text-muted whitespace-nowrap">{order.data}</span>
               </div>
-              <span className={`shrink-0 inline-block px-2 py-1 rounded text-[10px] font-semibold whitespace-nowrap ${statusInfo.bg} ${statusInfo.text}`}>{statusInfo.label}</span>
+              <span className={`shrink-0 inline-block px-2 py-1 rounded text-[10px] font-semibold whitespace-nowrap ${statusInfo.bg} ${statusInfo.text}`}>
+                {order.endereco?.deliveryMethod === "retirada" && order.status === "em_entrega" ? "Disponível para retirada" : statusInfo.label}
+              </span>
             </div>
           </div>
 
@@ -231,6 +231,7 @@ export default function OrderConfirmation() {
                   <div className="flex-1 min-w-0 pr-3">
                     <div className="font-medium text-sm">{item.nome}</div>
                     <div className="text-xs text-text-muted mt-0.5">{item.tipo} &middot; {item.tamanho} &middot; {item.genero}</div>
+                    <div className="text-xs text-text-muted">{item.prontaEntrega ? "Pronta entrega" : "Sob encomenda"}</div>
                     {item.personalizado && <div className="text-xs text-accent mt-0.5">✦ Personalizado</div>}
                   </div>
                   <div className="text-right shrink-0">
@@ -282,46 +283,32 @@ export default function OrderConfirmation() {
         </div>
 
         {/* Next steps */}
-        <div className="mb-4 rounded-2xl border border-border bg-card-bg p-5 shadow-card">
+        {order.status === "pago" && <div className="mb-4 rounded-2xl border border-border bg-card-bg p-5 shadow-card">
           <h4 className="text-sm font-semibold text-primary mb-2">📋 Próximos passos</h4>
-          <ol className="text-xs text-text-muted space-y-1.5 list-decimal list-inside">
-            {order.pronta_entrega ? (
-              <>
-                <li>Seu pedido está sendo preparado para entrega</li>
-                <li>Acompanhe o status pelo <button className="text-accent underline bg-transparent border-none cursor-pointer p-0 inline text-xs" onClick={() => navigate("/meu-pedido")}>Meu Pedido</button></li>
-                <li>Assim que sair para entrega, avisaremos</li>
-              </>
-            ) : (
-              <>
-                <li>Seu pedido será enviado para produção</li>
-                <li>Acompanhe o status pelo <button className="text-accent underline bg-transparent border-none cursor-pointer p-0 inline text-xs" onClick={() => navigate("/meu-pedido")}>Meu Pedido</button></li>
-                <li>Assim que chegar, avisaremos para retirada/entrega</li>
-              </>
-            )}
-          </ol>
-        </div>
+          <p className="text-sm leading-relaxed text-text-muted">{fulfillmentMessage(order)}</p>
+        </div>}
 
         {/* Actions */}
         <div className="flex flex-col gap-2">
           <button className="w-full py-3 bg-accent text-white rounded-md font-semibold cursor-pointer transition-opacity hover:opacity-90 text-sm" onClick={() => navigate("/")}>← Continuar Comprando</button>
           <a href={`https://wa.me/${import.meta.env.VITE_WHATSAPP_SUPPORT || "5511999999999"}?text=${encodeURIComponent("Tenho uma dúvida sobre meu pedido " + order.id)}`} target="_blank" rel="noreferrer" className="block w-full py-3 bg-green-600 text-white rounded-md text-sm font-semibold text-center no-underline hover:opacity-90 transition-opacity">📱 Fale Conosco</a>
-          <button className="w-full py-3 border border-border bg-card-bg text-text-main rounded-md font-semibold cursor-pointer transition-colors hover:border-accent text-sm" onClick={() => navigate("/meu-pedido")}>🔍 Acompanhar Pedido</button>
+          <a className="w-full py-3 border border-border bg-card-bg text-text-main text-center rounded-md font-semibold cursor-pointer transition-colors hover:border-accent text-sm" href={trackingLink}>Acompanhar pedido</a>
         </div>
       </div>
     );
   }
 
-  // ── Cancelled order ──
-  if (order.status === "cancelado") {
+  if (view === "closed") {
     return (
       <div className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6">
         <div className="w-20 h-20 bg-red-500 text-white rounded-full flex items-center justify-center text-4xl mx-auto mb-4">
           ✕
         </div>
-        <h2 className="text-2xl text-primary mb-2">Pagamento Recusado</h2>
+        <h2 className="text-2xl text-primary mb-2">{order.status === "reembolsado" ? "Pagamento reembolsado" : "Pedido cancelado"}</h2>
         <p className="text-text-muted mb-6">
-          O pagamento do pedido <strong>{order.id}</strong> não foi aprovado.
+          Pedido <strong>{order.id}</strong>
         </p>
+        <a className="mb-4 block font-bold text-primary underline" href={trackingLink}>Ver detalhes do pedido</a>
         <button
           className="px-6 py-3 text-base font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90"
           onClick={() => navigate("/")}
@@ -339,7 +326,9 @@ export default function OrderConfirmation() {
         <div className="w-15 h-15 bg-yellow-500 text-white rounded-full flex items-center justify-center text-2xl mx-auto mb-4">
           ⏳
         </div>
-        <h2 className="text-xl text-primary mb-2">Finalize o Pagamento</h2>
+        <h2 className="text-xl text-primary mb-2" role="status">
+          {view === "checking" ? "Confirmando pagamento" : isExpired ? "Prazo de pagamento encerrado" : "Finalize o pagamento"}
+        </h2>
         <p>
           Pedido <strong>{order.id}</strong> —{" "}
           <span className={`inline-block px-2 py-0.5 rounded text-xs font-semibold ${statusInfo.bg} ${statusInfo.text}`}>
@@ -348,10 +337,12 @@ export default function OrderConfirmation() {
         </p>
       </div>
 
-      {!order && !loading && (
-        <div className="text-center py-8 text-text-muted">Pedido não encontrado.</div>
+      {view === "checking" && (
+        <p className="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          Aguardamos a confirmação do Mercado Pago. A página será atualizada automaticamente.
+          Se você já pagou, não repita o pagamento.
+        </p>
       )}
-      {order && (
       <div className="bg-card-bg rounded-md p-6 text-left shadow-card mb-6">
         <h3 className="text-primary mb-4">Detalhes do Pedido</h3>
         <div className="flex flex-col gap-2 mb-4 pb-4 border-b border-border">
@@ -379,6 +370,7 @@ export default function OrderConfirmation() {
                 <span className="px-1.5 py-0.5 bg-primary/10 rounded text-xs">{item.tipo}</span>
                 <span>Tamanho: {item.tamanho}</span>
                 <span>Modelo: {item.genero}</span>
+                <span>{item.prontaEntrega ? "Pronta entrega" : "Sob encomenda"}</span>
                 {item.temporada && <span>Temporada: {item.temporada}</span>}
               </div>
               {item.personalizado && (
@@ -452,12 +444,17 @@ export default function OrderConfirmation() {
           </div>
         )}
       </div>
-      )}
 
       {/* Mercado Pago Payment Section */}
       {needsPayment && !isExpired && (
         <div className="bg-card-bg rounded-md p-6 shadow-card mb-6">
           <h3 className="text-primary mb-2">Pagar com {paymentLabel}</h3>
+          {(mpStatus === "rejected" || mpCollectionStatus === "rejected") && (
+            <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900" role="status">
+              A tentativa de pagamento foi recusada. Seu pedido continua aguardando pagamento.
+              Você pode abrir o pagamento novamente para escolher outra opção disponível.
+            </p>
+          )}
           <p className="text-sm text-text-muted mb-4">
             Clique no botão abaixo para finalizar o pagamento via Mercado Pago.
             A confirmação é automática após o pagamento.
@@ -540,7 +537,7 @@ export default function OrderConfirmation() {
         <div className="bg-red-50 rounded-md p-6 shadow-card mb-6 border border-red-200">
           <h3 className="text-red-800 mb-2">⏰ Pagamento expirado</h3>
           <p className="text-sm text-red-700 mb-4">
-            O prazo de 24 horas para pagamento deste pedido expirou. Por favor, crie um novo pedido.
+            Se você já pagou, acompanhe o pedido antes de fazer uma nova compra.
           </p>
           <button
             className="px-6 py-3 text-base font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90"
@@ -551,15 +548,13 @@ export default function OrderConfirmation() {
         </div>
       )}
 
-      <p className="text-xs text-text-muted">
-        Aguardando confirmação do pagamento... Esta página será atualizada automaticamente.
-      </p>
+      <a className="font-semibold text-primary underline" href={trackingLink}>Acompanhar pedido</a>
 
       {needsPayment && !isExpired && (
         <div className="mt-4 p-3 bg-yellow-50 rounded-md border border-yellow-200">
-          <p className="text-xs text-yellow-800 font-semibold">⏰ Você tem 24 horas para pagar</p>
+          <p className="text-xs text-yellow-800 font-semibold">Pagamento disponível por 24 horas após a criação do pedido</p>
           <p className="text-xs text-yellow-700 mt-0.5">
-            Após esse prazo, o pedido será cancelado automaticamente.
+            Após esse prazo, pedidos sem pagamento serão cancelados.
           </p>
         </div>
       )}

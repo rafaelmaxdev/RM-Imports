@@ -1,10 +1,15 @@
-import { useState, useCallback, useRef, useEffect } from "react";
-import { useCart } from "./CartContext";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect } from "react";
+import { CheckoutReviewError, useCart } from "./CartContext";
 import useBodyScrollLock from "./hooks/useBodyScrollLock";
-import type { OrderAddress, PaymentMethod, Cupom } from "./types";
-import { formatarMoeda, yupooThumbnailUrl, getCachedImageUrl } from "./types";
+import type { CartItem, OrderAddress, PaymentMethod, Cupom } from "./types";
+import {
+  ADICIONAL_TAMANHO, TIPOS_SEM_PERSONALIZACAO, formatarMoeda, yupooThumbnailUrl, getCachedImageUrl,
+  precoPersonalizacao, tamanhosDisponiveis,
+} from "./types";
 import { validarCupom, aplicarCupom } from "./lib/db";
-import { hasPromotionalDiscount, PROMOTION_COUPON_ERROR } from "../server/lib/checkout";
+import { hasPromotionalDiscount, isValidDeliveryCep, normalizeBrazilPhone, PROMOTION_COUPON_ERROR } from "../server/lib/checkout";
+import { nbaPlayer } from "../server/lib/nba-jerseys";
+import { fixedPrint } from "../server/lib/fixed-print";
 import { normalizeBuyerIdentity } from "../server/lib/buyer-identity";
 import { ensureMPDeviceScript } from "./lib/mpDevice";
 import { Link } from "react-router-dom";
@@ -38,35 +43,87 @@ function formatarCep(valor: string): string {
 }
 
 function formatarTelefone(valor: string): string {
-  const digits = valor.replace(/\D/g, "").slice(0, 11);
+  const raw = valor.replace(/\D/g, "");
+  const digits = (raw.length >= 12 && raw.startsWith("55") ? raw.slice(2) : raw).slice(0, 11);
   if (digits.length === 0) return "";
   if (digits.length <= 2) return `(${digits}`;
   if (digits.length <= 7) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
   return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 }
 
-function formatarCpf(valor: string): string {
-  const digits = valor.replace(/\D/g, "").slice(0, 11);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
-  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
-  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
-}
-
 type Step = "cart" | "address" | "payment";
+const CEP_NOT_FOUND = "CEP não encontrado.";
+
+function EditCartItem({ item, index, onClose }: { item: CartItem; index: number; onClose: (saved: boolean) => void }) {
+  const { updateCartItem } = useCart();
+  const [size, setSize] = useState(item.tamanho);
+  const [name, setName] = useState(item.nomePersonalizado ?? "");
+  const [number, setNumber] = useState(item.numeroPersonalizado ?? "");
+  const canPrint = !TIPOS_SEM_PERSONALIZACAO.includes(item.tipo) && !fixedPrint(item.productId) && !nbaPlayer(item);
+  const [print, setPrint] = useState(canPrint && item.personalizado);
+  const valid = !print || (name.trim() && name.trim().length <= 40 && /^\d{1,4}$/.test(number));
+  const field = "mt-1 w-full rounded-lg border border-border bg-card-bg p-2 text-sm";
+
+  return (
+    <div className="mt-3 grid gap-3 rounded-xl bg-bg-base p-3 text-xs text-text-main">
+      <label>
+        Tamanho
+        <select value={size} onChange={(e) => setSize(e.target.value)} className={field}>
+          {tamanhosDisponiveis(item.tipo, item.genero === "Feminino").map((value) => (
+            <option key={value} value={value}>
+              {value}{ADICIONAL_TAMANHO[value] ? " +" + formatarMoeda(ADICIONAL_TAMANHO[value]) : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      {canPrint && (
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={print} onChange={(e) => setPrint(e.target.checked)} />
+          {item.blackFriday ? "Personalização grátis" : "Personalizar +" + formatarMoeda(precoPersonalizacao(item.tipo))}
+        </label>
+      )}
+      {print && (
+        <>
+          <label>Nome na camisa
+            <input className={field} maxLength={40} value={name} onChange={(e) => setName(e.target.value.toUpperCase())} />
+          </label>
+          <label>Número na camisa
+            <input className={field} inputMode="numeric" maxLength={4} value={number} onChange={(e) => setNumber(e.target.value.replace(/\D/g, ""))} />
+          </label>
+          {!valid && <p role="alert">Informe um nome de até 40 caracteres e um número de até 4 dígitos.</p>}
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="min-h-10 flex-1 cursor-pointer rounded-lg border border-border px-2" onClick={() => onClose(false)}>Cancelar</button>
+        <button type="button" className="min-h-10 flex-1 cursor-pointer rounded-lg bg-primary px-2 font-bold text-white disabled:opacity-50"
+          disabled={!valid}
+          onClick={() => {
+            updateCartItem(index, {
+              tamanho: size, personalizado: print, nomePersonalizado: print ? name.trim() : undefined,
+              numeroPersonalizado: print ? number : undefined,
+            });
+            onClose(true);
+          }}
+        >Salvar</button>
+      </div>
+    </div>
+  );
+}
 
 export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
   const { cart, removeFromCart, total } = useCart();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [reviewedTotal, setReviewedTotal] = useState<number | null>(null);
   const [step, setStep] = useState<Step>("cart");
   const [cepLoading, setCepLoading] = useState(false);
+  const cepRequest = useRef(0);
   const [cepError, setCepError] = useState("");
   const [ruaSugestoes, setRuaSugestoes] = useState<RuaSugestao[]>([]);
   const [ruaLoading, setRuaLoading] = useState(false);
   const [showSugestoes, setShowSugestoes] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ruaRef = useRef<HTMLDivElement>(null);
-  const emailRef = useRef<HTMLInputElement>(null);
-  const cpfRef = useRef<HTMLInputElement>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("pix");
 
   const [endereco, setEndereco] = useState<OrderAddress>({
@@ -80,7 +137,6 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
     cep: "",
     telefone: "",
     email: "",
-    cpf: "",
     deliveryMethod: "entrega" as const,
   });
 
@@ -92,8 +148,9 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
   const [cupomErro, setCupomErro] = useState("");
   const [cupomLoading, setCupomLoading] = useState(false);
   const subtotalBase = cart.reduce((sum, item) => sum + (item.precoBase ?? item.preco), 0);
-  const hasPromotion = hasPromotionalDiscount(cart);
+  const hasPromotion = hasPromotionalDiscount(cart) || cart.some((item) => item.quantityGroup || item.blackFriday);
   const totalComDesconto = !hasPromotion && cupomAplicado ? aplicarCupom(total, cupomAplicado, subtotalBase) : total;
+  const totalChanged = reviewedTotal !== null && reviewedTotal !== totalComDesconto;
 
   // Fechar dropdown ao clicar fora + limpar debounce ao desmontar
   useEffect(() => {
@@ -112,13 +169,15 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
   }, []);
 
   const buscarCep = useCallback(async (cepDigits: string) => {
+    const request = ++cepRequest.current;
     setCepLoading(true);
     setCepError("");
     try {
       const res = await fetch(`https://viacep.com.br/ws/${cepDigits}/json/`);
       const data: ViaCepResponse = await res.json();
+      if (request !== cepRequest.current) return;
       if (data.erro) {
-        setCepError("CEP não encontrado.");
+        setCepError(CEP_NOT_FOUND);
         return;
       }
       setEndereco((prev) => {
@@ -142,10 +201,11 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
         return next;
       });
     } catch (err) {
+      if (request !== cepRequest.current) return;
       console.error("Erro ao buscar CEP:", err);
-      setCepError("Erro ao buscar CEP. Verifique a conexão.");
+      setCepError("Consulta de CEP indisponível. Confira o endereço manualmente.");
     } finally {
-      setCepLoading(false);
+      if (request === cepRequest.current) setCepLoading(false);
     }
   }, []);
 
@@ -179,6 +239,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
   }
 
   function selecionarRua(sug: RuaSugestao) {
+    cancelCepLookup();
     setEndereco((prev) => ({
       ...prev,
       rua: sug.logradouro,
@@ -192,102 +253,88 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
     setErro("");
   }
 
-  function validateBuyerIdentity(returnToAddress = false): boolean {
-    try {
-      normalizeBuyerIdentity({ email: endereco.email, cpf: endereco.cpf });
-      return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Informe um e-mail válido.";
-      const fieldRef = message === "Informe um CPF válido." ? cpfRef : emailRef;
+  function validateAddress(): boolean {
+    function reject(field: string, message: string) {
       setErro(message);
-      if (returnToAddress) {
-        setFinalizacaoErro("");
-        setStep("address");
-        requestAnimationFrame(() => fieldRef.current?.focus());
-      } else {
-        fieldRef.current?.focus();
-      }
+      setStep("address");
+      requestAnimationFrame(() => document.getElementById("cart-" + field)?.focus());
       return false;
     }
+
+    if (!endereco.nome.trim()) return reject("nome", "Informe seu nome.");
+    try {
+      normalizeBrazilPhone(endereco.telefone);
+    } catch {
+      return reject("telefone", "Informe o telefone completo com DDD.");
+    }
+    try {
+      normalizeBuyerIdentity({ email: endereco.email });
+    } catch (err) {
+      return reject("email", err instanceof Error ? err.message : "Informe um e-mail válido.");
+    }
+    if (endereco.deliveryMethod === "entrega") {
+      if (!endereco.rua.trim()) return reject("rua", "Informe a rua.");
+      if (!endereco.numero.trim()) return reject("numero", "Informe o número do imóvel.");
+      if (!isValidDeliveryCep(endereco.cep)) return reject("cep", "Informe um CEP válido com 8 dígitos.");
+      if (cepLoading) return reject("cep", "Aguarde a consulta do CEP.");
+      if (cepError === CEP_NOT_FOUND) return reject("cep", "Confira o CEP informado.");
+      if (endereco.cidade.toLowerCase() !== "bezerros" || endereco.estado !== "PE") {
+        return reject("cep", "Entrega disponível apenas para Bezerros-PE.");
+      }
+      if (!endereco.bairro.trim()) return reject("bairro", "Informe o bairro.");
+    }
+    setErro("");
+    return true;
   }
 
   function handleNext() {
     if (step === "cart") {
+      setFinalizacaoErro("");
       setStep("address");
-    } else if (step === "address") {
-      if (endereco.deliveryMethod === "entrega") {
-        if (
-          !endereco.nome.trim() ||
-          !endereco.telefone.trim() ||
-          !endereco.rua.trim() ||
-          !endereco.numero.trim() ||
-          !endereco.bairro.trim() ||
-          !endereco.cep.trim()
-        ) {
-          setErro("Preencha todos os campos obrigatórios.");
-          return;
-        }
-        if (endereco.cidade.toLowerCase() !== "bezerros" || endereco.estado !== "PE") {
-          setErro("Entrega disponível apenas para Bezerros-PE.");
-          return;
-        }
-      } else {
-        // retirada
-        if (!endereco.nome.trim() || !endereco.telefone.trim()) {
-          setErro("Preencha nome e telefone.");
-          return;
-        }
+    } else if (step === "address" && validateAddress()) {
+      if (hasPromotion && cupomAplicado) {
+        setCupomErro(PROMOTION_COUPON_ERROR);
+        return;
       }
-      if (!validateBuyerIdentity()) return;
-      setErro("");
+      setReviewedTotal(totalComDesconto);
+      setFinalizacaoErro("");
       setStep("payment");
     }
   }
 
   async function handleConfirm() {
-    if (finalizando) return;
+    if (finalizando || totalChanged || !validateAddress()) return;
     if (hasPromotion && cupomAplicado) {
       setCupomErro(PROMOTION_COUPON_ERROR);
-      setFinalizacaoErro(PROMOTION_COUPON_ERROR);
+      setStep("address");
       return;
     }
-
-    if (endereco.deliveryMethod === "entrega") {
-      if (
-        !endereco.nome.trim() ||
-        !endereco.telefone.trim() ||
-        !endereco.rua.trim() ||
-        !endereco.numero.trim() ||
-        !endereco.bairro.trim() ||
-        !endereco.cep.trim()
-      ) {
-        setErro("Preencha todos os campos obrigatórios.");
-        return;
-      }
-      if (endereco.cidade.toLowerCase() !== "bezerros" || endereco.estado !== "PE") {
-        setErro("Entrega disponível apenas para Bezerros-PE.");
-        return;
-      }
-    } else {
-      // retirada
-      if (!endereco.nome.trim() || !endereco.telefone.trim()) {
-        setErro("Preencha nome e telefone.");
-        return;
-      }
-    }
-
-    if (!validateBuyerIdentity(true)) return;
-    setErro("");
     setFinalizacaoErro("");
     const desconto = cupomAplicado && !hasPromotion ? total - totalComDesconto : 0;
     setFinalizando(true);
     try {
       await onCheckout(endereco, paymentMethod, cupomAplicado && !hasPromotion ? { codigo: cupomAplicado.codigo, desconto } : undefined);
     } catch (err) {
-      setFinalizacaoErro(err instanceof Error ? err.message : "Não foi possível finalizar o pedido.");
+      if (err instanceof CheckoutReviewError && err.couponChanged) {
+        setCupomAplicado(null);
+        setCupomErro(err.message);
+        setStep("address");
+      } else {
+        if (err instanceof CheckoutReviewError) {
+          setCupomAplicado(null);
+          setStep("cart");
+        }
+        setFinalizacaoErro(err instanceof Error ? err.message : "Não foi possível finalizar o pedido.");
+      }
     } finally {
       setFinalizando(false);
     }
+  }
+
+  function cancelCepLookup() {
+    cepRequest.current++;
+    setCepLoading(false);
+    setCepError("");
   }
 
   function updateField(field: keyof OrderAddress, value: string) {
@@ -303,15 +350,15 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
     const formatted = formatarCep(rawValue);
     const digits = rawValue.replace(/\D/g, "").slice(0, 8);
     updateField("cep", formatted);
-    setCepError("");
-
-    if (digits.length === 8) {
+    cancelCepLookup();
+    if (isValidDeliveryCep(digits)) {
       buscarCep(digits);
     }
   }
 
   function handleDeliveryMethodChange(method: "entrega" | "retirada") {
     if (method === endereco.deliveryMethod) return;
+    cancelCepLookup();
     setErro("");
     if (method === "retirada") {
       // Auto-fill Caruaru data
@@ -346,24 +393,25 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
     { value: "debit_card", label: "Cartão de Débito", icon: "🏦", desc: "Débito à vista" },
   ];
 
-  // Close on Escape key
-  useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onClose]);
+  useLayoutEffect(() => {
+    const panel = dialog.current;
+    panel?.showModal();
+    return () => panel?.close();
+  }, []);
 
   useBodyScrollLock(true);
 
   return (
-    <div className="fixed inset-0 z-[1000] animate-cart-overlay bg-primary/65 backdrop-blur-sm" onClick={onClose}>
-      <div className="absolute bottom-0 right-0 top-0 flex w-full flex-col animate-cart-panel bg-card-bg shadow-[-20px_0_70px_rgba(0,0,0,0.24)] sm:max-w-[460px]" role="dialog" aria-modal="true" aria-label="Carrinho de compras" onClick={(e) => e.stopPropagation()}>
+    <dialog
+      ref={dialog}
+      className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden border-none bg-primary/65 p-0 text-text-main animate-cart-overlay backdrop:bg-transparent backdrop-blur-sm"
+      aria-label="Carrinho de compras"
+      onCancel={onClose}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <div className="absolute bottom-0 right-0 top-0 flex w-full flex-col animate-cart-panel bg-card-bg shadow-[-20px_0_70px_rgba(0,0,0,0.24)] sm:max-w-[460px]">
         <div className="relative flex items-center justify-between border-b border-border px-5 py-4 pr-20 sm:px-6 sm:pr-20">
-          <h3 className="m-0 text-lg font-black tracking-tight text-primary">
+          <h3 aria-live="polite" className="m-0 text-lg font-black tracking-tight text-primary">
             {step === "cart" ? `Carrinho (${cart.length})` : step === "address" ? (endereco.deliveryMethod === "retirada" ? "Dados para Retirada" : "Endereço de Entrega") : "Pagamento"}
           </h3>
           <button className="absolute right-4 top-1/2 flex h-11 w-11 shrink-0 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-none bg-bg-base p-0 text-text-muted transition-colors hover:text-accent" onClick={onClose} aria-label="Fechar carrinho">
@@ -418,38 +466,42 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                     loading="lazy"
                   />
                   <div className="flex-1 min-w-0">
-                    <div className="font-semibold text-sm whitespace-nowrap overflow-hidden text-ellipsis">
+                    <div className="font-semibold text-sm">
                       {item.nome}
-                      {item.prontaEntrega && (
-                        <span className="ml-1.5 text-[9px] font-extrabold px-1 py-0.5 bg-green-500 text-white rounded-sm uppercase tracking-wider align-middle">
-                          PE
-                        </span>
-                      )}
                     </div>
-                    <div className="text-xs text-text-muted">
+                    <div className="mt-1 text-xs font-semibold text-primary">
+                      {item.prontaEntrega ? "Pronta entrega" : "Sob encomenda"}
+                    </div>
+                    <div className="break-words text-xs text-text-muted">
                       {item.tamanho} • {item.genero}
                       {item.personalizado && ` • ${item.nomePersonalizado} #${item.numeroPersonalizado}`}
                     </div>
-                    <div className="font-bold text-accent text-sm">
-                      {item.prontaEntrega ? (
-                        <span className="flex items-baseline gap-1.5">
-                          <span className="text-text-muted text-xs line-through">{formatarMoeda(item.precoBase)}</span>
-                          <span>{formatarMoeda(item.preco)}</span>
-                          <span className="text-[9px] text-green-600 font-semibold">+R${item.peMarkup ?? 20}</span>
-                        </span>
-                      ) : item.precoBase != null && item.precoBase > item.preco ? (
-                        <span className="flex items-baseline gap-1.5">
-                          <span className="text-text-muted text-xs line-through">{formatarMoeda(item.precoBase)}</span>
-                          <span>{formatarMoeda(item.preco)}</span>
-                        </span>
-                      ) : (
-                        <span>{formatarMoeda(item.preco)}</span>
-                      )}
+                    <div className="mt-1 flex flex-wrap items-baseline gap-1.5 font-bold text-accent text-sm">
+                      {item.precoBase > item.preco && <s className="text-text-muted text-xs">{formatarMoeda(item.precoBase)}</s>}
+                      <span>{formatarMoeda(item.preco)}</span>
                     </div>
+                    {item.quantityGroup && (
+                      <p className="mt-1 text-xs text-green-800">
+                        Leve {item.quantityGroup}, pague {item.quantityGroup - 1} do mesmo produto. Adicionais à parte.
+                      </p>
+                    )}
+                    {editing === i ? (
+                      <EditCartItem item={item} index={i} onClose={(saved) => {
+                        setEditing(null);
+                        if (saved) setCupomAplicado(null);
+                      }} />
+                    ) : !item.prontaEntrega && editing === null && (
+                      <button type="button" className="min-h-10 cursor-pointer text-xs font-semibold text-primary underline" onClick={() => setEditing(i)}>
+                        Editar item
+                      </button>
+                    )}
                   </div>
                   <button
-                    className="bg-none border-none text-text-muted cursor-pointer text-lg py-1 hover:text-accent"
-                    onClick={() => removeFromCart(i)}
+                    type="button"
+                    aria-label={`Remover ${item.nome} do carrinho`}
+                    className="h-10 w-10 shrink-0 rounded-full text-text-muted cursor-pointer text-lg hover:text-accent disabled:opacity-40"
+                    disabled={editing !== null}
+                    onClick={() => { removeFromCart(i); setCupomAplicado(null); }}
                   >
                     ✕
                   </button>
@@ -489,9 +541,11 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                   <span>{formatarMoeda(totalComDesconto)}</span>
                 </div>
               </div>
+              {finalizacaoErro && <div className="mb-2 text-sm text-accent" role="alert">{finalizacaoErro}</div>}
               <button
-                className="w-full py-3 text-sm font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90"
+                className="w-full py-3 text-sm font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-50"
                 onClick={handleNext}
+                disabled={editing !== null}
               >
                 Continuar
               </button>
@@ -509,6 +563,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                       : "border-border hover:border-accent/50"
                   }`}
                   onClick={() => handleDeliveryMethodChange("entrega")}
+                  aria-pressed={endereco.deliveryMethod === "entrega"}
                 >
                   <span className="text-lg">🚚</span>
                   <span className="text-sm font-semibold text-text-main">Entrega em Bezerros</span>
@@ -521,6 +576,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                       : "border-border hover:border-accent/50"
                   }`}
                   onClick={() => handleDeliveryMethodChange("retirada")}
+                  aria-pressed={endereco.deliveryMethod === "retirada"}
                 >
                   <span className="text-lg">🏪</span>
                   <span className="text-sm font-semibold text-text-main">Retirada em Caruaru</span>
@@ -542,6 +598,8 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                 <input
                   id="cart-nome"
                   type="text"
+                  autoComplete="name"
+                  maxLength={100}
                   value={endereco.nome}
                   onChange={(e) => updateField("nome", e.target.value)}
                   placeholder="Seu nome"
@@ -555,10 +613,11 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                 <input
                   id="cart-telefone"
                   type="tel"
+                  autoComplete="tel"
+                  readOnly={cupomLoading}
                   value={endereco.telefone}
                   onChange={(e) => updateField("telefone", formatarTelefone(e.target.value))}
-                  placeholder="(11) 99999-9999"
-                  maxLength={15}
+                  placeholder="(81) 99999-9999"
                   className="w-full px-3 py-2 text-sm border border-border rounded-md bg-card-bg"
                 />
               </div>
@@ -566,7 +625,6 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
               <div>
                 <label htmlFor="cart-email" className="block text-sm font-semibold text-text-muted mb-1">E-mail *</label>
                 <input
-                  ref={emailRef}
                   id="cart-email"
                   type="email"
                   value={endereco.email}
@@ -579,26 +637,9 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                 />
               </div>
 
-              <div>
-                <label htmlFor="cart-cpf" className="block text-sm font-semibold text-text-muted mb-1">CPF *</label>
-                <input
-                  ref={cpfRef}
-                  id="cart-cpf"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  maxLength={14}
-                  required
-                  value={endereco.cpf}
-                  onChange={(e) => updateField("cpf", formatarCpf(e.target.value))}
-                  placeholder="000.000.000-00"
-                  className="w-full px-3 py-2 text-sm border border-border rounded-md bg-card-bg"
-                />
-              </div>
-
               <p className="text-xs leading-5 text-text-muted">
-                E-mail e CPF do comprador são enviados ao Mercado Pago para processar o pagamento e ajudar na análise de segurança. {" "}
-                <Link to="/politica-de-privacidade" className="font-semibold text-primary underline hover:text-accent">Política de privacidade</Link>
+                Seu e-mail é enviado ao Mercado Pago para processar o pagamento. Dados adicionais podem ser solicitados no ambiente de pagamento. {" "}
+                <Link to="/politica-de-privacidade" target="_blank" rel="noopener" className="font-semibold text-primary underline hover:text-accent">Política de privacidade (nova aba)</Link>
               </p>
 
               {/* Coupon */}
@@ -608,7 +649,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                     <div>
                       <span className="text-xs font-semibold text-green-700">Cupom aplicado: {cupomAplicado.codigo}</span>
                       <span className="text-xs text-green-600 ml-2">
-                        ({cupomAplicado.tipo === "porcentagem" ? `${cupomAplicado.valor}% OFF` : `R$ ${cupomAplicado.valor.toFixed(2)} OFF`})
+                        ({formatarMoeda(total - totalComDesconto)} de desconto)
                       </span>
                     </div>
                     <button
@@ -618,30 +659,31 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                       Remover
                     </button>
                   </div>
+                ) : hasPromotion ? (
+                  <p className="text-sm text-text-muted">Cupons não se aplicam a produtos em promoção.</p>
                 ) : (
                   <div className="flex gap-2">
                     <input
                       type="text"
+                      aria-label="Cupom de desconto"
+                      maxLength={50}
+                      disabled={cupomLoading}
                       value={cupomCodigo}
                       onChange={(e) => setCupomCodigo(e.target.value.toUpperCase())}
                       placeholder="Cupom de desconto"
-                      className="flex-1 px-3 py-2 text-sm border border-border rounded-md bg-card-bg"
+                      className="min-w-0 flex-1 px-3 py-2 text-sm border border-border rounded-md bg-card-bg"
                     />
                     <button
                       className="px-3 py-2 text-sm font-semibold bg-primary text-white rounded-md cursor-pointer hover:opacity-90 transition-opacity disabled:opacity-50"
                       disabled={cupomLoading || !cupomCodigo.trim() || endereco.telefone.replace(/\D/g, "").length < 10}
                       onClick={async () => {
-                        if (hasPromotion) {
-                          setCupomErro(PROMOTION_COUPON_ERROR);
-                          return;
-                        }
                         setCupomLoading(true);
                         setCupomErro("");
                         try {
                           const cupom = await validarCupom(cupomCodigo, total, endereco.telefone);
                           if (cupom) {
                             const totalComCupom = aplicarCupom(total, cupom, subtotalBase);
-                            if (total - totalComCupom <= 0.01) {
+                            if (totalComCupom >= total) {
                               setCupomErro("Este pedido já atingiu o limite de 20% de desconto.");
                             } else {
                               setCupomAplicado(cupom);
@@ -660,12 +702,12 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                     </button>
                   </div>
                 )}
-                {(cupomErro || (hasPromotion && cupomAplicado)) && (
+                {((!hasPromotion && cupomErro) || (hasPromotion && cupomAplicado)) && (
                   <p className="text-xs text-accent mt-1" role="alert">
                     {hasPromotion && cupomAplicado ? PROMOTION_COUPON_ERROR : cupomErro}
                   </p>
                 )}
-                {endereco.telefone.replace(/\D/g, "").length < 10 && (
+                {!hasPromotion && endereco.telefone.replace(/\D/g, "").length < 10 && (
                   <p className="text-xs text-text-muted mt-1">Informe um telefone válido antes de aplicar o cupom.</p>
                 )}
               </div>
@@ -684,6 +726,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                       <input
                         id="cart-rua"
                         type="text"
+                        maxLength={150}
                         value={endereco.rua}
                         onChange={(e) => handleRuaChange(e.target.value)}
                         onFocus={() => ruaSugestoes.length > 0 && setShowSugestoes(true)}
@@ -697,16 +740,12 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                       {showSugestoes && ruaSugestoes.length > 0 && (
                         <ul className="absolute z-50 left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto bg-card-bg border border-border rounded-md shadow-lg list-none m-0 p-0">
                           {ruaSugestoes.map((sug, i) => (
-                            <li
-                              key={i}
-                              className="px-3 py-2 text-sm cursor-pointer hover:bg-border transition-colors border-b border-border last:border-b-0"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                selecionarRua(sug);
-                              }}
-                            >
-                              <div className="font-medium text-text-main">{sug.logradouro}</div>
-                              <div className="text-xs text-text-muted">{sug.bairro} — CEP {sug.cep}</div>
+                            <li key={i} className="border-b border-border last:border-b-0">
+                              <button type="button" className="w-full px-3 py-2 text-left text-sm cursor-pointer hover:bg-border focus:bg-border"
+                                onClick={() => { selecionarRua(sug); document.getElementById("cart-numero")?.focus(); }}>
+                                <span className="block font-medium text-text-main">{sug.logradouro}</span>
+                                <span className="block text-xs text-text-muted">{sug.bairro} — CEP {sug.cep}</span>
+                              </button>
                             </li>
                           ))}
                         </ul>
@@ -718,6 +757,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                       <input
                         id="cart-numero"
                         type="text"
+                        maxLength={20}
                         value={endereco.numero}
                         onChange={(e) => updateField("numero", e.target.value)}
                         placeholder="123"
@@ -731,6 +771,8 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                       <input
                         id="cart-cep"
                         type="text"
+                        autoComplete="postal-code"
+                        inputMode="numeric"
                         value={endereco.cep}
                         onChange={(e) => handleCepChange(e.target.value)}
                         placeholder="00000-000"
@@ -749,6 +791,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                     <input
                       id="cart-complemento"
                       type="text"
+                      maxLength={100}
                       value={endereco.complemento}
                       onChange={(e) => updateField("complemento", e.target.value)}
                       placeholder="Apto, bloco, etc."
@@ -760,6 +803,7 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                     <input
                       id="cart-bairro"
                       type="text"
+                      maxLength={100}
                       value={endereco.bairro}
                       onChange={(e) => updateField("bairro", e.target.value)}
                       placeholder="Preenchido automaticamente ao selecionar a rua"
@@ -843,12 +887,14 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                 <button
                   className="flex-1 py-3 text-sm font-semibold bg-border text-text-main rounded-md cursor-pointer transition-colors hover:bg-gray-300"
                   onClick={() => setStep("cart")}
+                  disabled={cupomLoading}
                 >
                   Voltar
                 </button>
                 <button
-                  className="flex-1 py-3 text-sm font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90"
+                  className="flex-1 py-3 text-sm font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-50"
                   onClick={handleNext}
+                  disabled={cupomLoading || cepLoading}
                 >
                   Continuar
                 </button>
@@ -868,8 +914,8 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                 {paymentOptions.map((opt) => (
                   <button
                     key={opt.value}
-                    role="radio"
-                    aria-checked={paymentMethod === opt.value}
+                    aria-pressed={paymentMethod === opt.value}
+                    disabled={finalizando}
                     className={`flex items-center gap-3 p-3 rounded-md border cursor-pointer transition-colors text-left ${
                       paymentMethod === opt.value
                         ? "border-accent bg-accent/5"
@@ -958,25 +1004,27 @@ export default function CartSidebar({ onClose, onCheckout }: CartSidebarProps) {
                 </div>
               </div>
               {finalizacaoErro && <div className="text-accent text-sm text-center mb-2" role="alert">{finalizacaoErro}</div>}
+              {totalChanged && <p className="mb-2 text-sm text-accent" role="alert">O preço mudou. Confira o novo total antes de finalizar.</p>}
               <div className="flex gap-2">
                 <button
                   className="flex-1 py-3 text-sm font-semibold bg-border text-text-main rounded-md cursor-pointer transition-colors hover:bg-gray-300"
                   onClick={() => setStep("address")}
+                  disabled={finalizando}
                 >
                   Voltar
                 </button>
                 <button
                   className="flex-1 py-3 text-sm font-semibold bg-accent text-white rounded-md cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
-                  onClick={handleConfirm}
+                  onClick={totalChanged ? () => setStep("cart") : handleConfirm}
                   disabled={finalizando}
                 >
-                  {finalizando ? "Finalizando..." : "Finalizar Pedido"}
+                  {finalizando ? "Finalizando..." : totalChanged ? "Revisar carrinho" : "Finalizar Pedido"}
                 </button>
               </div>
             </div>
           </>
         )}
       </div>
-    </div>
+    </dialog>
   );
 }

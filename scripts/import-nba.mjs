@@ -27,6 +27,7 @@ const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
 if (!url || !key) throw new Error('Configure a conexão administrativa no ambiente local.');
 const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 const { isR2Configured, uploadToR2 } = await import('../server/lib/r2.ts');
+const { imageVariant, IMAGE_SIZES } = await import('../server/lib/image-variants.ts');
 const { data: existing, error: readError } = await db.from('produtos').select('id,yupoo_url').eq('liga', 'NBA');
 if (readError) throw new Error(`Não foi possível conferir o catálogo: ${readError.message}`);
 const existingAlbums = new Set((existing ?? []).map((p) => {
@@ -45,8 +46,8 @@ for (const product of pending) {
   product.cached_image_urls = [];
   for (const image of product.imagem_urls) {
     const sizes = {};
-    for (const size of ['small', 'medium', 'large']) {
-      const source = new URL(size === 'large' ? 'big.jpg' : `${size}.jpg`, image).href;
+    for (const size of IMAGE_SIZES) {
+      const source = imageVariant(image, size);
       const storageKey = `nba/${createHash('sha256').update(source).digest('hex').slice(0, 24)}.jpg`;
       const response = await fetch(source, { headers: { Referer: `${SOURCE}/`, 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(20000), redirect: 'error' });
       const contentType = response.headers.get('content-type')?.split(';')[0];

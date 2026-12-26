@@ -22,6 +22,8 @@ const orderId = "UL-ABC23456";
 const validCpf = "529.982.247-25";
 
 type SupabaseOptions = {
+  quantityOffer?: "leve_pague" | "leve_3_pague_2";
+  couponDiscount?: number;
   privateInsertError?: unknown;
   privateInsertThrows?: boolean;
   rollbackError?: unknown;
@@ -43,7 +45,7 @@ function createSupabase(options: SupabaseOptions = {}) {
     temporada: "2026/2027",
     yupoo_url: null,
     preco_customizado: null,
-    promocao_tipo: null,
+    promocao_tipo: options.quantityOffer ?? null,
     promocao_valor: null,
     feminino: false,
   };
@@ -107,6 +109,7 @@ function createSupabase(options: SupabaseOptions = {}) {
     }),
     rpc: vi.fn(async (name: string) => {
       calls.rpc.push(name);
+      if (name === "reservar_cupom") return { data: [{ desconto: options.couponDiscount }], error: null };
       return { data: null, error: null };
     }),
   };
@@ -125,6 +128,7 @@ function createRequest(body: unknown): VercelRequest {
 
 function createResponse() {
   const response = {
+    setHeader: vi.fn(),
     statusCode: 0,
     body: undefined as unknown,
     status(statusCode: number) {
@@ -185,7 +189,80 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe("checkout price confirmation", () => {
+  it("persists two base prices for three matching shirts and keeps the size surcharge", async () => {
+    const { supabase, calls } = createSupabase({ quantityOffer: "leve_3_pague_2" });
+    const handler = await loadHandler(supabase);
+    const response = createResponse();
+    const [first] = checkoutBody().items;
+    await handler(createRequest(checkoutBody({
+      items: [first, first, { ...first, tamanho: "G2", preco: 1 }],
+      expectedSubtotalCents: 26980,
+      expectedTotalCents: 26980,
+    })), response as unknown as VercelResponse);
+    expect(response.statusCode).toBe(201);
+    expect(calls.inserts[0].row).toMatchObject({
+      total: 269.80,
+      itens: [{ preco: 129.9, quantityGroup: 3 }, { preco: 129.9, quantityGroup: 3 }, { preco: 10, precoBase: 139.9, quantityGroup: 3 }],
+    });
+  });
+
+  it("never reserves a coupon or writes a stale subtotal", async () => {
+    const { supabase, calls } = createSupabase();
+    const handler = await loadHandler(supabase);
+    const response = createResponse();
+    await handler(createRequest(checkoutBody({ expectedSubtotalCents: 10990, couponCode: "TEST" })), response as unknown as VercelResponse);
+    expect(response.statusCode).toBe(409);
+    expect(response.body).toMatchObject({ code: "PRICE_CHANGED" });
+    expect(calls.inserts).toEqual([]);
+    expect(calls.rpc).toEqual([]);
+  });
+
+  it("releases the reservation when the final coupon amount has changed", async () => {
+    const { supabase, calls } = createSupabase({ couponDiscount: 10 });
+    const handler = await loadHandler(supabase);
+    const response = createResponse();
+    await handler(createRequest(checkoutBody({ expectedSubtotalCents: 12990, expectedTotalCents: 10990, couponCode: "TEST" })), response as unknown as VercelResponse);
+    expect(response.statusCode).toBe(409);
+    expect(response.body).toMatchObject({ code: "COUPON_CHANGED" });
+    expect(calls.inserts).toEqual([]);
+    expect(calls.rpc).toEqual(["reservar_cupom", "finalizar_uso_cupom"]);
+  });
+
+  it("blocks coupons on quantity offers before reserving a coupon", async () => {
+    const { supabase, calls } = createSupabase({ quantityOffer: "leve_pague" });
+    const handler = await loadHandler(supabase);
+    const response = createResponse();
+    await handler(createRequest(checkoutBody({ couponCode: "TEST" })), response as unknown as VercelResponse);
+    expect(response.statusCode).toBe(400);
+    expect(calls.rpc).toEqual([]);
+    expect(calls.inserts).toEqual([]);
+  });
+
+  it.each(["55660-01", "00000-000", "a55660000"])("rejects invalid delivery CEP %s before order creation", async (cep) => {
+    const { supabase, calls } = createSupabase();
+    const handler = await loadHandler(supabase);
+    const response = createResponse();
+    await handler(createRequest(checkoutBody({ address: {
+      ...checkoutBody().address, deliveryMethod: "entrega", rua: "Rua", numero: "10", bairro: "Centro", cidade: "Bezerros", estado: "PE", cep,
+    } })), response as unknown as VercelResponse);
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toEqual({ error: "CEP inválido." });
+    expect(calls.from).toEqual([]);
+  });
+});
+
 describe("checkout buyer identity", () => {
+  it("creates a checkout and stores email privately without requesting CPF", async () => {
+    const { supabase, calls } = createSupabase();
+    const handler = await loadHandler(supabase);
+    const response = createResponse();
+    await handler(createRequest(checkoutBody({ buyer: { email: "buyer@example.com" } })), response as unknown as VercelResponse);
+    expect(response.statusCode).toBe(201);
+    expect(calls.inserts.find(({ table }) => table === "pedido_payment_buyers")?.row).toEqual({
+      pedido_id: orderId, email: "buyer@example.com",
+    });
+  });
   it.each([
     ["e-mail", { email: "invalid", cpf: validCpf }, "Informe um e-mail válido."],
     ["CPF", { email: "buyer@example.com", cpf: "111.111.111-11" }, "Informe um CPF válido."],

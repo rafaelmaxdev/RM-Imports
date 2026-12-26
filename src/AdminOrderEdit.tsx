@@ -89,7 +89,11 @@ export default function AdminOrderEdit({ order, produtos, config, onCancel, onSa
             {item.prontaEntrega ? <p>Peça reservada no estoque. Troca indisponível.</p> : <>
               <p className="font-semibold">{product?.nome ?? item.nome}</p>
               <div className="flex gap-4 font-semibold text-purple-700">
-                <button type="button" onClick={() => setPicker(picker === i ? null : i)}>{picker === i ? "Fechar busca" : "Trocar produto"}</button>
+                {item.quantityGroup ? (
+                  <span className="font-normal text-text-muted">A promoção por quantidade exige o mesmo modelo.</span>
+                ) : (
+                  <button type="button" onClick={() => setPicker(picker === i ? null : i)}>{picker === i ? "Fechar busca" : "Trocar produto"}</button>
+                )}
                 <button type="button" onClick={() => { update(itemEdit(item)); setPicker(null); }}>Restaurar original</button>
               </div>
               {picker === i && <ModelPicker item={item} edit={edit} produtos={produtos} config={config}

@@ -1,34 +1,39 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { createClient } from "@supabase/supabase-js";
 import { bearerToken, isAdminToken } from "../server/lib/security.js";
+import { reconcilePendingPayment } from "../server/lib/payment-reconciliation.js";
+import { PAYMENT_WINDOW_MS } from "../server/lib/payment-window.js";
 
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const supabase = serviceRoleKey && supabaseUrl ? createClient(supabaseUrl, serviceRoleKey) : null;
 
-async function autoCancelExpiredOrders(hours = 24): Promise<number> {
-  if (!supabase) return 0;
-  const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
-  const { data: expired } = await supabase
+async function autoCancelExpiredOrders(db: NonNullable<typeof supabase>) {
+  const cutoff = new Date(Date.now() - PAYMENT_WINDOW_MS).toISOString();
+  const { data: expired, error } = await db
     .from("pedidos")
-    .select("id")
+    .select("id,status,total")
     .eq("status", "pendente")
+    .is("mp_payment_id", null)
     .lt("created_at", cutoff);
-  if (!expired?.length) return 0;
+  if (error) throw error;
 
-  let cancelled = 0;
-  for (const order of expired) {
-    const { error } = await supabase.rpc("finalize_order_admin", {
-      p_order_id: order.id,
-      p_status: "cancelado",
-    });
-    if (error) {
-      console.warn("[check-admin] failed to finalize expired order");
-      continue;
-    }
-    cancelled++;
+  const counts = { cancelled: 0, deferred: 0 };
+  for (let i = 0; i < expired.length; i += 4) {
+    await Promise.all(expired.slice(i, i + 4).map(async (order) => {
+      const result = await reconcilePendingPayment(db, process.env.MP_ACCESS_TOKEN, order);
+      if (result === "reload") return;
+      if (result === "defer") {
+        counts.deferred++;
+        return;
+      }
+      const { data, error } = await db.rpc("expire_pending_order", { p_order_id: order.id });
+      if (error) throw error;
+      if (data === true) counts.cancelled++;
+    }));
   }
-  return cancelled;
+  if (counts.deferred) console.warn("[check-admin] deferred pending orders", counts.deferred);
+  return counts;
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -41,7 +46,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!cronSecret || bearerToken(req.headers.authorization) !== cronSecret) {
       return res.status(401).json({ error: "Unauthorized" });
     }
-    return res.status(200).json({ cancelled: await autoCancelExpiredOrders(24) });
+    if (!process.env.MP_ACCESS_TOKEN) return res.status(503).json({ error: "Conciliação indisponível." });
+    try {
+      return res.status(200).json(await autoCancelExpiredOrders(supabase));
+    } catch {
+      console.error("[check-admin] expired order processing failed");
+      return res.status(500).json({ error: "Não foi possível processar os pedidos vencidos." });
+    }
   }
 
   if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });

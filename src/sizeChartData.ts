@@ -4,6 +4,8 @@ interface SizeRow {
 }
 
 interface SizeTable {
+  tipos: string[];
+  feminino?: boolean;
   title: string;
   subtitle?: string;
   headers: string[];
@@ -12,6 +14,7 @@ interface SizeTable {
 
 export const tables: SizeTable[] = [
   {
+    tipos: ["Torcedor"],
     title: "Versão Torcedor",
     headers: ["Tam.", "Comprimento", "Largura", "Altura"],
     rows: [
@@ -25,6 +28,8 @@ export const tables: SizeTable[] = [
     ],
   },
   {
+    tipos: ["Torcedor"],
+    feminino: true,
     title: "Versão Torcedor (Feminina)",
     headers: ["Tamanho", "Comprimento", "Largura", "Altura"],
     rows: [
@@ -35,6 +40,7 @@ export const tables: SizeTable[] = [
     ],
   },
   {
+    tipos: ["Jogador"],
     title: "Versão Jogador",
     headers: ["Tam.", "Comprimento", "Largura", "Altura"],
     rows: [
@@ -48,6 +54,8 @@ export const tables: SizeTable[] = [
     ],
   },
   {
+    tipos: ["Jogador"],
+    feminino: true,
     title: "Versão Jogador (Feminina)",
     headers: ["Tamanho", "Comprimento", "Largura", "Altura"],
     rows: [
@@ -58,6 +66,7 @@ export const tables: SizeTable[] = [
     ],
   },
   {
+    tipos: ["Manga Longa Torcedor", "Manga Longa Jogador", "Manga Longa Retrô", "Retrô", "Treinamento", "Goleiro"],
     title: "Manga Longa / Retrô / Treinamento / Goleiro",
     headers: ["Tam.", "Comprimento", "Largura", "Altura"],
     rows: [
@@ -69,6 +78,7 @@ export const tables: SizeTable[] = [
     ],
   },
   {
+    tipos: ["Polo"],
     title: "Polo",
     headers: ["Tam.", "Comprimento", "Largura", "Altura"],
     rows: [
@@ -79,6 +89,7 @@ export const tables: SizeTable[] = [
     ],
   },
   {
+    tipos: ["NBA"],
     title: "NBA — Swingman",
     subtitle: "Medidas da Xingkong. Peito é a circunferência completa. Variação de 1 a 3 cm.",
     headers: ["Tamanho", "Comprimento (cm)", "Peito (cm)"],
@@ -91,6 +102,7 @@ export const tables: SizeTable[] = [
     ],
   },
   {
+    tipos: ["NBA"],
     title: "NBA — Mitchell & Ness Retrô",
     subtitle: "Medidas da Xingkong. Peito é a circunferência completa. Variação de 1 a 3 cm.",
     headers: ["Tamanho", "Comprimento (cm)", "Peito (cm)"],
@@ -103,6 +115,16 @@ export const tables: SizeTable[] = [
     ],
   },
 ];
+
+export function sizeTablesFor(tipo: string, feminino: boolean, nome: string): SizeTable[] {
+  const matching = tables.filter((table) => table.tipos.includes(tipo) && Boolean(table.feminino) === feminino);
+  // A player's surname (e.g. Mitchell) is not a manufacturer or a cut.
+  if (tipo !== "NBA") return matching;
+  if (/mitchell\s*(?:&|and|e)\s*ness/i.test(nome)) return matching.filter((table) => table.title.includes("Mitchell"));
+  if (/swingman/i.test(nome)) return matching.filter((table) => table.title.includes("Swingman"));
+  // The edition alone doesn't establish sizing. Keep both references available.
+  return /classic edition|retrô/i.test(nome) ? matching.reverse() : matching;
+}
 
 export const headerKeyMap: Record<string, string> = {
   "Tam.": "tam",

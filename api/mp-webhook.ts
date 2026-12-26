@@ -134,7 +134,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const status = paymentInfo.status;
   const paymentType = paymentInfo.payment_type_id;
 
-  console.log(`Payment ${paymentId}: status=${status}, ref=${externalReference}, type=${paymentType}`);
+  console.log(`Payment ${paymentId}: status=${status}, detail=${paymentInfo.status_detail}, ref=${externalReference}, type=${paymentType}`);
 
   if (!externalReference) {
     console.log(`Payment ${paymentId}: no external_reference found — skipping`);
@@ -145,7 +145,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const { data: existingOrder, error: orderLookupError } = await supabase
     .from("pedidos")
-    .select("id,total")
+    .select("id,total,status,mp_payment_id")
     .eq("id", externalReference)
     .maybeSingle();
   if (orderLookupError) return res.status(500).send("Error loading order");
@@ -167,22 +167,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     case "approved":
       orderStatus = "pago";
       break;
-    case "in_process":
-    case "in_mediation":
-      // mantém pendente — não usamos mais "em_analise"
-      orderStatus = "pendente";
-      break;
     case "cancelled":
     case "rejected":
-      orderStatus = "cancelado";
-      break;
+      // A failed payment attempt is not a cancellation of the customer's order.
+      return res.status(200).send("OK");
     case "refunded":
     case "charged_back":
       orderStatus = "reembolsado";
       break;
     default:
-      // pending, etc. — keep as pendente
-      orderStatus = "pendente";
+      // Pending/in-process attempts must not overwrite an approved payment.
+      return res.status(200).send("OK");
+  }
+
+  if (orderStatus === "pago" && existingOrder.status !== "pendente"
+      && !(existingOrder.status === "pago" && existingOrder.mp_payment_id === String(paymentId))) {
+    return res.status(200).send("OK");
+  }
+  if (orderStatus === "reembolsado" && existingOrder.mp_payment_id !== String(paymentId)) {
+    return res.status(200).send("OK");
   }
 
   // Update order in Supabase
@@ -209,6 +212,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     .from("pedidos")
     .update(updateData)
     .eq("id", externalReference)
+    .eq("status", existingOrder.status)
     .select("id");
 
   if (error && isMissingCreditReleasePeriodColumn(error) && "credit_release_period" in updateData) {
@@ -217,6 +221,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .from("pedidos")
       .update(updateData)
       .eq("id", externalReference)
+      .eq("status", existingOrder.status)
       .select("id"));
   }
 
@@ -232,7 +237,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (!data || data.length === 0) {
-    console.warn(`Order ${externalReference} not found — payment ${paymentId} has no matching order`);
+    // Retry after a concurrent state change rather than applying stale side effects.
+    return res.status(500).send("Order changed during payment update");
   } else {
     console.log(`Order ${externalReference} updated to ${orderStatus}`);
 

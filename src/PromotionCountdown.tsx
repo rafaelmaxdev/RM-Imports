@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -5,7 +7,6 @@ const SECOND = 1000;
 
 export interface PromotionCountdownProps {
   endsAt?: string | null;
-  now: number;
   compact?: boolean;
   discountLabel?: string | null;
 }
@@ -62,7 +63,20 @@ function formatDeadline(endsAt: string): string {
   return `${values.day}/${values.month}, ${values.hour}:${values.minute} (PE)`;
 }
 
-export default function PromotionCountdown({ endsAt, now, compact = false, discountLabel }: PromotionCountdownProps) {
+export default function PromotionCountdown({ endsAt, compact = false, discountLabel }: PromotionCountdownProps) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const deadline = endsAt ? Date.parse(endsAt) : NaN;
+    const current = Date.now();
+    setNow(current);
+    if (!(deadline > current)) return;
+    const timer = window.setInterval(() => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= deadline) window.clearInterval(timer);
+    }, SECOND);
+    return () => window.clearInterval(timer);
+  }, [endsAt]);
   const parts = getRemainingParts(endsAt, now);
   if (!parts) return null;
   if (parts.expired) return <span className="inline-block max-w-full text-xs text-text-muted">Oferta encerrada</span>;

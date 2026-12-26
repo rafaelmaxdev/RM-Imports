@@ -69,6 +69,12 @@ const TAMANHOS_POR_TIPO: Record<string, string[]> = {
 export const INVALID_PRODUCT_VARIANT_MESSAGE = "Tamanho, modelo ou personalização indisponível para este produto.";
 export const PROMOTION_COUPON_ERROR = "Cupons não podem ser combinados com produtos em promoção. Remova o cupom ou os produtos promocionais para continuar.";
 
+export const PRECO_PERSONALIZACAO_BASE = 20;
+
+export function precoPersonalizacao(tipo: string): number {
+  return tipo === "Torcedor" ? PRECO_PERSONALIZACAO_BASE : 25;
+}
+
 export function validateProductVariant(
   product: ServerProductVariantProduct,
   options: ServerProductVariantOptions,
@@ -127,6 +133,10 @@ export function normalizeBrazilPhone(value: string): string {
   return normalized;
 }
 
+export function isValidDeliveryCep(value: string): boolean {
+  return /^\d{5}-?\d{3}$/.test(value.trim()) && value.replace("-", "").trim() !== "00000000";
+}
+
 function roundCents(value: number): number {
   return Math.round(value * 100) / 100;
 }
@@ -180,18 +190,22 @@ function getServerSeasonalBasePrice(
   return roundCents(basePrice * (1 - desconto / 100));
 }
 
+function basePriceFor(product: ServerProductPricing, config: ServerCheckoutConfig): number {
+  return getServerSeasonalBasePrice(
+    product.tipo,
+    configuredPositiveNumber(config.precos_base?.[product.tipo]) ?? 89.90,
+    product.temporada,
+    config,
+  );
+}
+
 export function calculateServerItemPrice(
   product: ServerProductPricing,
   options: ServerItemPricingOptions,
   config: ServerCheckoutConfig,
   now = Date.now(),
 ): { preco: number; precoBase: number } {
-  const basePrice = getServerSeasonalBasePrice(
-    product.tipo,
-    configuredPositiveNumber(config.precos_base?.[product.tipo]) ?? 89.90,
-    product.temporada,
-    config,
-  );
+  const basePrice = basePriceFor(product, config);
   const customPrice = configuredPositiveNumber(product.preco_customizado);
   const sizeMarkup = options.tamanho === "G2" ? 10 : options.tamanho === "G3" ? 20 : 0;
   const peMarkup = options.prontaEntrega ? configuredMarkup(config.pronta_entrega_markup) : 0;
@@ -231,10 +245,10 @@ export function calculateServerItemPrice(
   }
 
   const teamPromotion = product.time ? config.promocoes_time?.[product.time] : undefined;
-  if (!resolved && isPromotionActive(teamPromotion?.ends_at) && teamPromotion?.tipo === "porcentagem" && isValidDiscountPercentage(teamPromotion.valor)) {
+  if (!resolved && isPromotionActive(teamPromotion?.ends_at, now) && teamPromotion?.tipo === "porcentagem" && isValidDiscountPercentage(teamPromotion.valor)) {
     unitPrice = roundCents(basePrice - basePrice * (teamPromotion.valor / 100));
     resolved = true;
-  } else if (!resolved && isPromotionActive(teamPromotion?.ends_at) && teamPromotion?.tipo === "novo_preco") {
+  } else if (!resolved && isPromotionActive(teamPromotion?.ends_at, now) && teamPromotion?.tipo === "novo_preco") {
     const teamPrice = configuredPositiveNumber(teamPromotion.preco);
     if (teamPrice !== null) {
       unitPrice = teamPrice;
@@ -247,7 +261,7 @@ export function calculateServerItemPrice(
     resolved = true;
   }
 
-  if (!resolved && isPromotionActive(config.desconto_global_ends_at) && isValidDiscountPercentage(config.desconto_global)) {
+  if (!resolved && isPromotionActive(config.desconto_global_ends_at, now) && isValidDiscountPercentage(config.desconto_global)) {
     unitPrice = roundCents(basePrice - basePrice * (config.desconto_global / 100));
   }
 
@@ -255,7 +269,7 @@ export function calculateServerItemPrice(
     unitPrice = basePrice;
   }
 
-  const personalizationMarkup = print?.price ?? (options.personalizado ? (product.tipo === "Torcedor" ? 20 : 25) : 0);
+  const personalizationMarkup = print?.price ?? (options.personalizado ? precoPersonalizacao(product.tipo) : 0);
   const addOns = sizeMarkup + personalizationMarkup + peMarkup;
   const fallbackPrice = roundCents(89.90 + addOns);
   const price = roundCents(unitPrice + addOns);
@@ -265,4 +279,38 @@ export function calculateServerItemPrice(
     preco: Number.isFinite(price) && price > 0 ? price : fallbackPrice,
     precoBase: Number.isFinite(basePriceWithAddOns) && basePriceWithAddOns > 0 ? basePriceWithAddOns : fallbackPrice,
   };
+}
+
+type CartPrice = { preco: number; precoBase: number; quantityGroup?: 2 | 3; groupComplete?: boolean };
+
+/** Rebuild each line from the catalog, even when a saved cart already contains a discount. */
+export function calculateCartPrices(
+  items: readonly (ServerItemPricingOptions & { productId: string })[],
+  products: ReadonlyMap<string, ServerProductPricing>,
+  config: ServerCheckoutConfig,
+  now = Date.now(),
+): (CartPrice | null)[] {
+  const pending = new Map<string, CartPrice[]>();
+  const blackFriday = isBlackFridayActive(config.black_friday, now);
+  return items.map((item) => {
+    const product = products.get(item.productId);
+    if (!product) return null;
+    const price: CartPrice = calculateServerItemPrice(product, item, config, now);
+    const quantityGroup = product.promocao_tipo === "leve_pague" ? 2
+      : product.promocao_tipo === "leve_3_pague_2" ? 3 : null;
+    if (blackFriday || !quantityGroup) return price;
+
+    price.quantityGroup = quantityGroup;
+    const group = pending.get(item.productId) ?? [];
+    group.push(price);
+    if (group.length === quantityGroup) {
+      // Keep the add-ons and identify every member for later order edits, including the paid units.
+      price.preco = roundCents(price.preco - basePriceFor(product, config));
+      for (const member of group) member.groupComplete = true;
+      pending.delete(item.productId);
+    } else {
+      pending.set(item.productId, group);
+    }
+    return price;
+  });
 }

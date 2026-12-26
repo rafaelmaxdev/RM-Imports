@@ -1,13 +1,26 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, type ReactNode } from "react";
 import type { CartItem, LojaConfig, Order, OrderAddress, PaymentMethod } from "./types";
 import type { DbProduto } from "./lib/db";
-import { gerarId, precoPersonalizacao } from "./types";
+import { DEFAULT_CONFIG, gerarId, precoPersonalizacao } from "./types";
 import { saveOrderAccessToken } from "./lib/orderAccess";
 import { track } from "@vercel/analytics";
 import { getMPDeviceSessionId } from "./lib/mpDevice";
 import { normalizeBuyerIdentity } from "../server/lib/buyer-identity";
 import { fixedPrint } from "../server/lib/fixed-print";
-import { calculateServerItemPrice } from "../server/lib/checkout";
+import { calculateCartPrices } from "../server/lib/checkout";
+import { isBlackFridayActive } from "../server/lib/promotions";
+import usePromotionClock from "./hooks/usePromotionClock";
+
+export class CheckoutReviewError extends Error {
+  readonly couponChanged: boolean;
+
+  constructor(message: string, couponChanged: boolean) {
+    super(message);
+    this.couponChanged = couponChanged;
+  }
+}
+
+type CartEdit = Pick<CartItem, "tamanho" | "personalizado" | "nomePersonalizado" | "numeroPersonalizado">;
 
 interface CartContextType {
   cart: CartItem[];
@@ -15,8 +28,9 @@ interface CartContextType {
   addToCart: (item: CartItem) => void;
   dismissAddedItem: () => void;
   removeFromCart: (index: number) => void;
+  updateCartItem: (index: number, changes: CartEdit) => void;
   clearCart: () => void;
-  syncBlackFridayPrices: (products: readonly DbProduto[], config: LojaConfig, active: boolean) => void;
+  syncPrices: (products: readonly DbProduto[], config: LojaConfig) => void;
   total: number;
   createOrder: (endereco: OrderAddress, paymentMethod: PaymentMethod, cupom?: { codigo: string; desconto: number }) => Promise<Order | null>;
   createMPPreference: (orderId: string, orderAccessToken: string) => Promise<{ preferenceId: string; initPoint: string } | null>;
@@ -25,7 +39,7 @@ interface CartContextType {
 const CartContext = createContext<CartContextType | null>(null);
 
 export function CartProvider({ children }: { children: ReactNode }) {
-  const [cart, setCart] = useState<CartItem[]>(() => {
+  const [items, setCart] = useState<CartItem[]>(() => {
     try {
       const saved = localStorage.getItem("ul_cart");
       const items: CartItem[] = saved ? JSON.parse(saved) : [];
@@ -49,48 +63,65 @@ export function CartProvider({ children }: { children: ReactNode }) {
       return [];
     }
   });
-  const [lastAddedItem, setLastAddedItem] = useState<CartItem | null>(null);
+  const [showAdded, setShowAdded] = useState(false);
+  const [pricing, setPricing] = useState<{ products: readonly DbProduto[]; config: LojaConfig } | null>(null);
+  const syncPrices = useCallback((products: readonly DbProduto[], config: LojaConfig) => {
+    setPricing((prev) => prev?.products === products && prev.config === config ? prev : { products, config });
+  }, []);
+  const config = pricing?.config ?? DEFAULT_CONFIG;
+  const now = usePromotionClock(config);
+  const productsById = useMemo(() => new Map(pricing?.products.map((product) => [product.id, product])), [pricing?.products]);
+  const cart = useMemo(() => {
+    if (!productsById.size || !items.length) return items;
+    const prices = calculateCartPrices(items, productsById, config, now);
+    const blackFriday = isBlackFridayActive(config.black_friday, now);
+    return items.map((item, index) => {
+      const price = prices[index];
+      if (!price) return item;
+      return {
+        ...item,
+        preco: price.preco,
+        precoBase: price.precoBase,
+        quantityGroup: price.quantityGroup,
+        blackFriday,
+        peMarkup: item.prontaEntrega ? config.pronta_entrega_markup : undefined,
+      };
+    });
+  }, [items, productsById, config, now]);
+  const lastAddedItem = showAdded ? cart.at(-1) ?? null : null;
 
   useEffect(() => {
-    localStorage.setItem("ul_cart", JSON.stringify(cart));
+    try {
+      localStorage.setItem("ul_cart", JSON.stringify(cart));
+    } catch {
+      // Browsers that block storage can still check out from the current page.
+    }
   }, [cart]);
 
   const addToCart = useCallback((item: CartItem) => {
     setCart((prev) => [...prev, item]);
-    setLastAddedItem(item);
+    setShowAdded(true);
   }, []);
 
   const dismissAddedItem = useCallback(() => {
-    setLastAddedItem(null);
+    setShowAdded(false);
   }, []);
 
   const removeFromCart = useCallback((index: number) => {
     setCart((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
+  const updateCartItem = useCallback((index: number, changes: CartEdit) => {
+    setCart((prev) => prev.map((item, i) =>
+      i === index && !item.prontaEntrega ? { ...item, ...changes } : item));
+  }, []);
+
   const clearCart = useCallback(() => {
     setCart([]);
-    setLastAddedItem(null);
+    setShowAdded(false);
   }, []);
 
-  const syncBlackFridayPrices = useCallback((products: readonly DbProduto[], config: LojaConfig, active: boolean) => {
-    function reprice(item: CartItem): CartItem {
-      if (!active && !item.blackFriday) return item;
-      const product = products.find(({ id }) => String(id) === item.productId);
-      if (!product) return item;
-      const price = calculateServerItemPrice(product, item, config);
-      if (item.blackFriday === active && item.preco === price.preco && item.precoBase === price.precoBase) return item;
-      return { ...item, ...price, blackFriday: active };
-    }
-
-    setCart((items) => {
-      const updated = items.map(reprice);
-      return updated.some((item, index) => item !== items[index]) ? updated : items;
-    });
-    setLastAddedItem((item) => item ? reprice(item) : null);
-  }, []);
-
-  const total = useMemo(() => cart.reduce((sum, item) => sum + item.preco, 0), [cart]);
+  const total = useMemo(() => cart.reduce((sum, item) => sum + Math.round(item.preco * 100), 0) / 100, [cart]);
 
   const createMPPreference = useCallback(
     async (orderId: string, orderAccessToken: string): Promise<{ preferenceId: string; initPoint: string } | null> => {
@@ -147,13 +178,18 @@ export function CartProvider({ children }: { children: ReactNode }) {
           buyer,
           paymentMethod,
           couponCode: cupom?.codigo,
+          expectedSubtotalCents: Math.round(total * 100),
+          expectedTotalCents: Math.round((total - (cupom?.desconto ?? 0)) * 100),
           expectedBlackFriday: cart.some((item) => item.blackFriday),
           items,
         }),
       });
-      const data = (await res.json()) as { order?: Order; orderAccessToken?: string; error?: string };
+      const data = (await res.json()) as { order?: Order; orderAccessToken?: string; error?: string; code?: string };
 
       if (!res.ok) {
+        if (data.code === "PRICE_CHANGED" || data.code === "COUPON_CHANGED") {
+          throw new CheckoutReviewError(data.error ?? "Confira o novo total.", data.code === "COUPON_CHANGED");
+        }
         throw new Error(data.error || "Não foi possível criar o pedido.");
       }
 
@@ -178,16 +214,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
       const securedOrder = { ...order, orderAccessToken };
       const saved = mpResult ? { ...securedOrder, mp_preference_id: mpResult.preferenceId } : securedOrder;
-      setCart([]);
-      setLastAddedItem(null);
+      clearCart();
       return saved;
     },
-    [cart, createMPPreference]
+    [cart, total, clearCart, createMPPreference]
   );
 
   const contextValue = useMemo(
-    () => ({ cart, lastAddedItem, addToCart, dismissAddedItem, removeFromCart, clearCart, syncBlackFridayPrices, total, createOrder, createMPPreference }),
-    [cart, lastAddedItem, addToCart, dismissAddedItem, removeFromCart, clearCart, syncBlackFridayPrices, total, createOrder, createMPPreference]
+    () => ({ cart, lastAddedItem, addToCart, dismissAddedItem, removeFromCart, updateCartItem, clearCart, syncPrices, total, createOrder, createMPPreference }),
+    [cart, lastAddedItem, addToCart, dismissAddedItem, removeFromCart, updateCartItem, clearCart, syncPrices, total, createOrder, createMPPreference]
   );
 
   return (

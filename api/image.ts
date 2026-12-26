@@ -5,6 +5,7 @@ import { isR2Configured, uploadToR2 } from '../server/lib/r2.js';
 import { getCorsOrigin } from '../server/lib/cors.js';
 import { clientIp, consumeRateLimit } from '../server/lib/security.js';
 import { fetchImage, ImageFetchError } from '../server/lib/image-fetch.js';
+import { galleryUrls, imageReferer, imageVariant, IMAGE_SIZES } from '../server/lib/image-variants.js';
 
 const ALLOWED_DOMAINS = [
   "photo.yupoo.com",
@@ -24,17 +25,11 @@ function urlToKey(url: string): string {
   return `${hash}.${ext}`;
 }
 
-/** Strip Yupoo size suffix to get a base URL for comparison.
- *  e.g. ".../small.jpg" and ".../medium.jpg" both normalize to ".../_base.jpg" */
-function normalizeYupooUrl(url: string): string {
-  return url.replace(/\/(small|medium|large)\.jpg$/i, '/_base.jpg');
-}
-
 /** Domain whitelist check as secondary validation */
 function isAllowedDomain(url: string): boolean {
   try {
     const urlObj = new URL(url);
-    return ALLOWED_DOMAINS.some(d => urlObj.hostname === d || urlObj.hostname.endsWith("." + d));
+    return urlObj.protocol === "https:" && ALLOWED_DOMAINS.some(d => urlObj.hostname === d || urlObj.hostname.endsWith("." + d));
   } catch {
     return false;
   }
@@ -56,22 +51,20 @@ async function isAllowedImage(url: string, db: NonNullable<typeof supabase>): Pr
     let offset = 0;
 
     while (true) {
-      const { data } = await db
+      const { data, error } = await db
         .from('produtos')
         .select('imagem_urls, imagem_urls_feminina')
+        .order('id')
         .range(offset, offset + PAGE_SIZE - 1);
 
+      if (error) return false;
       if (!data || data.length === 0) break;
 
       for (const row of data) {
-        for (const field of [row.imagem_urls, row.imagem_urls_feminina] as (string[] | string | null | undefined)[]) {
-          const arr = field;
-          if (Array.isArray(arr)) {
-            for (const u of arr) {
-              // Store normalized URLs so size variants (small/medium/large) all match
-              if (typeof u === 'string' && u) urls.add(normalizeYupooUrl(u));
-            }
-          }
+        for (const source of galleryUrls(row)) {
+          // Authorize only known filenames in each album, including the original.
+          urls.add(source);
+          for (const size of IMAGE_SIZES) urls.add(imageVariant(source, size));
         }
       }
 
@@ -82,7 +75,7 @@ async function isAllowedImage(url: string, db: NonNullable<typeof supabase>): Pr
     allowedUrlsCache = { urls, timestamp: Date.now() };
   }
 
-  return allowedUrlsCache.urls.has(normalizeYupooUrl(url));
+  return allowedUrlsCache.urls.has(url);
 }
 
 export const config = {
@@ -166,7 +159,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const { buffer: bufferData, contentType } = await fetchImage(url, ALLOWED_DOMAINS, {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      'Referer': 'https://minkang.x.yupoo.com/',
+      'Referer': imageReferer(url),
     });
 
     // 4. Upload to R2 (zero egress) or fall back to Supabase Storage
@@ -197,7 +190,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       // Record in image_cache table
-      await db
+      const { error } = await db
         .from('image_cache')
         .upsert({
           url_hash: storageKey,
@@ -205,6 +198,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           content_type: contentType,
           r2_url: r2Url,
         }, { onConflict: 'url_hash' });
+      if (error) console.error('[api/image] Cache entry failed:', error.message);
     })();
 
     // Return image with aggressive CDN caching — Vercel CDN caches for 30 days

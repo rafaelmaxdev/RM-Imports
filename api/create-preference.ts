@@ -9,6 +9,7 @@ import {
   verifyOrderAccessToken,
 } from "../server/lib/security.js";
 import { buildMercadoPagoPreferenceContext, normalizeMPDeviceId } from "../server/lib/mp-preference-context.js";
+import { paymentDeadline } from "../server/lib/payment-window.js";
 
 const mpAccessToken = process.env.MP_ACCESS_TOKEN;
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
@@ -70,7 +71,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Verify order exists and is pending
     const { data: order, error: orderError } = await supabase
       .from("pedidos")
-      .select("id, status, total, payment_method, mp_preference_id, itens, endereco")
+      .select("id, status, total, payment_method, mp_preference_id, itens, endereco, created_at")
       .eq("id", orderId)
       .single();
 
@@ -82,6 +83,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (order.status !== "pendente") {
       console.error("Order not pending:", orderId, order.status);
       return res.status(400).json({ error: "Order is not pending" });
+    }
+
+    const deadline = paymentDeadline(order.created_at);
+    if (deadline === null || deadline <= Date.now()) {
+      return res.status(409).json({ error: "O prazo para pagamento deste pedido não está mais disponível." });
     }
 
     if (order.mp_preference_id) {
@@ -221,7 +227,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         payment_methods: paymentMethods,
         statement_descriptor: "RM IMPORTS",
         expires: true,
-        date_of_expiration: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        expiration_date_from: new Date(order.created_at).toISOString(),
+        expiration_date_to: new Date(deadline).toISOString(),
+        date_of_expiration: new Date(deadline).toISOString(),
       },
       requestOptions,
     });

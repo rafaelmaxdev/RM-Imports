@@ -21,6 +21,8 @@ import {
 } from "./lib/orderTracking";
 import { getOrderItemPrices } from "./lib/orderItemPrices";
 import { getDeliveryEstimate, getStatusChangeTime } from "./lib/deliveryEstimate";
+import { paymentDeadline } from "../server/lib/payment-window";
+import { fulfillmentMessage } from "./lib/orderPresentation";
 
 const STATUS_PRIORITY: Record<string, number> = {
   pendente: 0, pago: 1, enviado_fornecedor: 2, em_producao: 3,
@@ -158,14 +160,13 @@ export default function MeusPedidos() {
   }
 
   const active = useMemo(() => {
-    const filtered = orders.filter((o) => o.status !== "cancelado" && o.status !== "reembolsado");
-    if (filtroStatus) return filtered.filter((o) => o.status === filtroStatus);
-    return filtered.sort((a, b) => (STATUS_PRIORITY[a.status] ?? 99) - (STATUS_PRIORITY[b.status] ?? 99));
+    if (filtroStatus) return orders.filter((o) => o.status === filtroStatus);
+    return [...orders].sort((a, b) => (STATUS_PRIORITY[a.status] ?? 99) - (STATUS_PRIORITY[b.status] ?? 99));
   }, [orders, filtroStatus]);
 
   const statusOptions = useMemo(() => {
     const set = new Set(orders.map((o) => o.status));
-    return [...set].filter((s) => s !== "cancelado" && s !== "reembolsado");
+    return [...set];
   }, [orders]);
 
   useEffect(() => {
@@ -363,11 +364,7 @@ export default function MeusPedidos() {
 
   function podePagar(order: Order): boolean {
     if (order.status !== "pendente" || !order.mp_preference_id) return false;
-    if (!order.created_at) return true;
-    // The payment window must use the current time on every evaluation.
-    // eslint-disable-next-line react-hooks/purity
-    const horas = (Date.now() - new Date(order.created_at).getTime()) / 36e5;
-    return horas < 24;
+    return (paymentDeadline(order.created_at) ?? 0) > now;
   }
 
   return (
@@ -395,6 +392,7 @@ export default function MeusPedidos() {
           onChange={(e) => setBusca(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
           placeholder="ID do pedido ou ID do pagamento"
+          aria-label="ID do pedido ou ID do pagamento"
           className="min-h-12 min-w-0 flex-1 rounded-xl border border-border bg-card-bg px-4 text-sm shadow-card"
         />
         <input
@@ -514,6 +512,8 @@ export default function MeusPedidos() {
         const showForecast = order.status === "a_caminho" && deliveryEstimate !== null;
         const showForecastUnavailable = order.status === "a_caminho" && deliveryEstimate === null;
         const isPickup = order.endereco?.deliveryMethod === "retirada";
+        const closed = order.status === "cancelado" || order.status === "reembolsado";
+        const allStock = order.itens.length > 0 && order.itens.every((item) => item.prontaEntrega);
         const statusMessage = order.status === "em_producao"
           ? "Aguardando envio. A previsão de chegada ao estoque será calculada quando o pacote sair."
           : order.status === "em_estoque"
@@ -524,7 +524,7 @@ export default function MeusPedidos() {
               ? isPickup
                 ? "Seu pedido está disponível para retirada."
                 : "Seu pedido saiu para entrega."
-              : null;
+              : order.status === "pago" ? fulfillmentMessage(order) : null;
         return (
           <div key={order.id} className="bg-card-bg rounded-lg border border-border overflow-hidden mb-4">
             <div className="p-3 sm:p-4 border-b border-border bg-bg-base">
@@ -534,14 +534,15 @@ export default function MeusPedidos() {
                   <span className="ml-2 text-xs sm:text-sm text-text-muted whitespace-nowrap">{order.data}</span>
                 </div>
                 <span className={`shrink-0 inline-block px-2 py-1 rounded text-[10px] sm:text-xs font-semibold whitespace-nowrap ${STATUS_CONFIG[order.status]?.bg || "bg-gray-100"} ${STATUS_CONFIG[order.status]?.text || "text-gray-700"}`}>
-                  {STATUS_CONFIG[order.status]?.label || order.status}
+                  {isPickup && order.status === "em_entrega" ? "Disponível para retirada" : STATUS_CONFIG[order.status]?.label || order.status}
                 </span>
               </div>
             </div>
 
             {/* Timeline */}
-            <div className="px-3 sm:px-4 py-3 space-y-1.5 border-b border-border">
+            {!closed && <div className="px-3 sm:px-4 py-3 space-y-1.5 border-b border-border">
               {TIMELINE_STATUSES.map((s) => {
+                if (allStock && (s === "em_producao" || s === "a_caminho")) return null;
                 const done = STATUS_PRIORITY[order.status] >= STATUS_PRIORITY[s];
                 const current = order.status === s;
                 const statusDate = done ? statusDates[s] : null;
@@ -555,13 +556,13 @@ export default function MeusPedidos() {
                   <div key={s} className="flex items-center gap-2">
                     <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${done ? (current ? "bg-accent ring-2 ring-accent/30" : "bg-accent") : "bg-gray-300"}`} />
                     <span className={`text-[10px] sm:text-xs ${done ? "text-text-main font-medium" : "text-text-muted"}`}>
-                      {STATUS_CONFIG[s]?.label || s}
+                      {isPickup && s === "em_entrega" ? "Disponível para retirada" : STATUS_CONFIG[s]?.label || s}
                       {statusDate && <span title={statusDateTitle} className="ml-1 font-normal text-text-muted">({statusDate})</span>}
                     </span>
                   </div>
                 );
               })}
-            </div>
+            </div>}
 
             {statusMessage && (
               <p className="mx-3 my-3 rounded-lg border border-primary/10 bg-primary/5 p-3 text-xs leading-relaxed text-text-muted sm:mx-4">
@@ -607,6 +608,7 @@ export default function MeusPedidos() {
                       <div className="font-medium text-xs sm:text-sm leading-tight">{item.nome}</div>
                       <div className="text-[10px] sm:text-xs text-text-muted mt-0.5">
                         {item.tipo} &middot; {item.tamanho} &middot; {item.genero}
+                        <span className="block">{item.prontaEntrega ? "Pronta entrega" : "Sob encomenda"}</span>
                       </div>
                       {item.personalizado && (
                         <div className="text-[10px] sm:text-xs text-accent mt-0.5 font-medium">

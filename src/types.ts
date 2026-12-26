@@ -1,5 +1,8 @@
-import { blackFridayPrice, BLACK_FRIDAY_DISCOUNT, isBlackFridayActive, isPromotionActive } from "../server/lib/promotions";
-import { fixedPrint } from "../server/lib/fixed-print";
+import { blackFridayPrice, BLACK_FRIDAY_DISCOUNT, isBlackFridayActive, isPromotionActive } from "../server/lib/promotions.js";
+import { fixedPrint } from "../server/lib/fixed-print.js";
+import { imageVariant } from "../server/lib/image-variants.js";
+import { precoPersonalizacao } from "../server/lib/checkout.js";
+export { PRECO_PERSONALIZACAO_BASE, precoPersonalizacao } from "../server/lib/checkout.js";
 
 export interface CartItem {
   productId: string;
@@ -21,6 +24,7 @@ export interface CartItem {
   cachedImageUrls?: CachedImageMap | null;
   precoIncluiEstampaFixa?: boolean;
   blackFriday?: boolean;
+  quantityGroup?: 2 | 3;
 }
 
 export interface OrderItem {
@@ -35,6 +39,7 @@ export interface OrderItem {
   numeroPersonalizado?: string;
   preco: number;
   precoBase?: number;      // Total price without any discount (base + add-ons); optional for backward compat
+  quantityGroup?: 2 | 3;   // Only set for paid and free members of a completed offer
   yupooUrl: string;
   feminino: boolean;
   prontaEntrega?: boolean;
@@ -347,7 +352,7 @@ function getPrecoProdutoSemEstampa(
       promocaoTipo,
       promocaoValor: null,
       badge: "PROMO",
-      discountLabel: "50% OFF",
+      discountLabel: "Leve 2, pague 1",
     };
   }
 
@@ -359,7 +364,7 @@ function getPrecoProdutoSemEstampa(
       promocaoTipo,
       promocaoValor: null,
       badge: "PROMO",
-      discountLabel: "33% OFF",
+      discountLabel: "Leve 3, pague 2",
     };
   }
 
@@ -462,15 +467,6 @@ function getPrecoProdutoSemEstampa(
     badge: null,
     discountLabel: null,
   };
-}
-
-/** Preço da personalização por tipo de produto */
-export const PRECO_PERSONALIZACAO_BASE = 20.00;
-
-/** Retorna o preço da personalização de acordo com o tipo de produto */
-export function precoPersonalizacao(_tipo: string): number {
-  void _tipo;
-  return PRECO_PERSONALIZACAO_BASE;
 }
 
 export interface Cupom {
@@ -684,7 +680,7 @@ export function yupooThumbnailUrl(url: string, size: "small" | "medium" | "large
   if (!url) return "";
   if (url.startsWith("data:")) return url;
   if (url.startsWith("/api/image")) return url; // already proxied
-  const replaced = url.replace(/\/(small|medium|large)\.jpg$/i, `/${size}.jpg`);
+  const replaced = imageVariant(url, size);
   return `/api/image?url=${encodeURIComponent(replaced)}&${IMAGE_CACHE_V}`;
 }
 

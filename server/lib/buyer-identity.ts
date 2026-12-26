@@ -23,7 +23,7 @@ function hasEmailForbiddenCharacters(value: string): boolean {
   });
 }
 
-export function normalizeBuyerIdentity(input: unknown): { email: string; cpf: string } {
+export function normalizeBuyerIdentity(input: unknown): { email: string; cpf?: string } {
   if (!isRecord(input)) throw new Error(INVALID_EMAIL);
 
   const email = typeof input.email === "string" ? input.email.trim() : "";
@@ -31,6 +31,8 @@ export function normalizeBuyerIdentity(input: unknown): { email: string; cpf: st
     throw new Error(INVALID_EMAIL);
   }
 
+  // Older checkouts and stored orders may still include CPF. Validate it when supplied.
+  if (input.cpf == null || input.cpf === "") return { email };
   const cpfInput = typeof input.cpf === "string" ? input.cpf.trim() : "";
   if (!cpfInput || !/^[0-9.-]+$/.test(cpfInput)) throw new Error(INVALID_CPF);
 

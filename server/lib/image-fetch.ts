@@ -4,8 +4,11 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export class ImageFetchError extends Error {
-  constructor(message: string, readonly status?: number) {
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
     super(message);
+    this.status = status;
     this.name = "ImageFetchError";
   }
 }
@@ -34,7 +37,7 @@ function validateUrl(url: string, allowedDomains: readonly string[]): URL {
 export async function fetchImage(
   url: string,
   allowedDomains: readonly string[],
-  headers: HeadersInit = {},
+  headers: Record<string, string> = {},
 ): Promise<{ buffer: Buffer; contentType: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);

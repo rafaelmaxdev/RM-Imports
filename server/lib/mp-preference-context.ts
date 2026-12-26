@@ -200,7 +200,7 @@ function buildPayer(endereco: unknown, orderName: unknown): MercadoPagoPreferenc
 export function buildMercadoPagoPreferenceContext(
   input: MercadoPagoPreferenceContextInput,
 ): MercadoPagoPreferenceContext {
-  let buyer: { email: string; cpf: string } | undefined;
+  let buyer: { email: string; cpf?: string } | undefined;
   if (input.buyer !== undefined) {
     try {
       buyer = normalizeBuyerIdentity(input.buyer);
@@ -216,7 +216,7 @@ export function buildMercadoPagoPreferenceContext(
       ? {
           ...(payer ?? {}),
           email: buyer.email,
-          identification: { type: "CPF", number: buyer.cpf },
+          ...(buyer.cpf ? { identification: { type: "CPF" as const, number: buyer.cpf } } : {}),
         }
       : payer,
   };

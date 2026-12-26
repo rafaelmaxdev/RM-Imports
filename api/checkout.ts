@@ -2,9 +2,10 @@ import { buildConfig } from "../server/lib/checkout-config.js";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { createClient } from "@supabase/supabase-js";
 import {
-  calculateServerItemPrice,
+  calculateCartPrices,
   INVALID_PRODUCT_VARIANT_MESSAGE,
   hasPromotionalDiscount,
+  isValidDeliveryCep,
   limitarDescontoCupom,
   normalizeBrazilPhone,
   PROMOTION_COUPON_ERROR,
@@ -24,6 +25,10 @@ type JsonObject = Record<string, unknown>;
 class ValidationError extends Error {}
 
 const COUPON_ERROR = "Cupom inválido, expirado, já utilizado ou limite atingido.";
+const PRICE_CHANGED = {
+  code: "PRICE_CHANGED",
+  error: "O preço mudou. Confira o carrinho atualizado e confirme o novo total.",
+};
 const SIZES = new Set(["P", "M", "G", "GG", "G1", "G2", "G3"]);
 
 function isObject(value: unknown): value is JsonObject {
@@ -77,7 +82,7 @@ function validateAddress(value: unknown): { address: JsonObject; phone: string }
     if (cidade.toLocaleLowerCase("pt-BR") !== "bezerros" || estado !== "PE") {
       throw new ValidationError("Entrega disponível apenas para Bezerros-PE.");
     }
-    if (cep.replace(/\D/g, "").length !== 8) {
+    if (!isValidDeliveryCep(cep)) {
       throw new ValidationError("CEP inválido.");
     }
   }
@@ -204,7 +209,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     if (!isObject(req.body)) throw new ValidationError("Corpo inválido.");
 
-    let buyer: { email: string; cpf: string } | undefined;
+    let buyer: { email: string; cpf?: string } | undefined;
     if (req.body.buyer !== undefined) {
       try {
         buyer = normalizeBuyerIdentity(req.body.buyer);
@@ -256,24 +261,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const products = (productsResult.data ?? []) as ProductRow[];
     const productsById = new Map(products.map((product) => [String(product.id), product]));
-    if (productIds.some((id) => !productsById.has(id))) {
-      return res.status(400).json({ error: "Um ou mais produtos não estão disponíveis." });
-    }
-
     const config = buildConfig(configResult.data);
     const pricingTime = Date.now();
     const blackFriday = isBlackFridayActive(config.black_friday, pricingTime);
     if (typeof req.body.expectedBlackFriday === "boolean" && req.body.expectedBlackFriday !== blackFriday) {
-      return res.status(409).json({ error: "A promoção mudou. Confira os preços atualizados no carrinho antes de continuar." });
+      return res.status(409).json(PRICE_CHANGED);
     }
-    const orderItems = items.map((item) => {
-      const product = productsById.get(item.productId)!;
+    const prices = calculateCartPrices(items, productsById, config, pricingTime);
+    const orderItems = items.map((item, index) => {
+      const product = productsById.get(item.productId);
+      const price = prices[index];
+      if (!product || !price) throw new ValidationError("Um ou mais produtos não estão disponíveis.");
       try {
         validateProductVariant(product, item);
       } catch {
         throw new ValidationError(INVALID_PRODUCT_VARIANT_MESSAGE);
       }
-      const price = calculateServerItemPrice(product, item, config, pricingTime);
       const feminine = item.genero === "Feminino";
       const peMarkup = item.prontaEntrega ? config.pronta_entrega_markup ?? 0 : undefined;
       return {
@@ -288,6 +291,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ...(item.numeroPersonalizado ? { numeroPersonalizado: item.numeroPersonalizado } : {}),
         preco: price.preco,
         precoBase: price.precoBase,
+        ...(price.groupComplete ? { quantityGroup: price.quantityGroup } : {}),
         yupooUrl: product.yupoo_url ?? "",
         feminino: feminine,
         prontaEntrega: item.prontaEntrega,
@@ -297,12 +301,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const subtotal = Math.round(orderItems.reduce((sum, item) => sum + item.preco, 0) * 100) / 100;
     const subtotalBase = Math.round(orderItems.reduce((sum, item) => sum + item.precoBase, 0) * 100) / 100;
+    // The browser sends its last displayed amounts only for comparison. Never charge client prices.
+    if (req.body.expectedSubtotalCents !== undefined && req.body.expectedSubtotalCents !== Math.round(subtotal * 100)) {
+      return res.status(409).json(PRICE_CHANGED);
+    }
     let coupon: CouponReservation | null = null;
 
-    const hasIndividualQuantityPromotion = items.some((item) => {
-      const promotionType = productsById.get(item.productId)?.promocao_tipo;
-      return promotionType === "leve_pague" || promotionType === "leve_3_pague_2";
-    });
+    const hasIndividualQuantityPromotion = prices.some((price) => price?.quantityGroup);
     if (couponCode && (blackFriday || hasPromotionalDiscount(orderItems) || hasIndividualQuantityPromotion)) {
       return res.status(400).json({ error: PROMOTION_COUPON_ERROR });
     }
@@ -346,6 +351,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const total = Math.round((subtotal - (coupon?.desconto ?? 0)) * 100) / 100;
+    if (req.body.expectedTotalCents !== undefined && req.body.expectedTotalCents !== Math.round(total * 100)) {
+      await releaseCoupon();
+      return res.status(409).json(coupon
+        ? { code: "COUPON_CHANGED", error: "O desconto mudou. Reaplique o cupom para conferir o novo total." }
+        : PRICE_CHANGED);
+    }
     if (coupon && total < 1) {
       await releaseCoupon();
       return res.status(400).json({ error: COUPON_ERROR });
@@ -422,6 +433,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
+    res.setHeader("Cache-Control", "private, no-store");
     return res.status(201).json({
       order,
       orderAccessToken: createOrderAccessToken(order.id, serviceRoleKey!),

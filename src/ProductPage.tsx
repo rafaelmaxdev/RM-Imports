@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import type { DbProduto } from "./lib/db";
 import { parseImageUrls } from "./lib/db";
 import { useCart } from "./CartContext";
 import ImageCarousel from "./ImageCarousel";
 import ImageLightbox from "./ImageLightbox";
+import { ProductSizeGuide } from "./SizeChart";
+import { catalogTitle, relatedProductsFor } from "./lib/catalogDisplay";
 import pixLogo from "./assets/pix.svg";
 import { slugify } from "./lib/utils";
 import { blackFridayPrintLabel } from "./lib/promotionLabels";
@@ -25,7 +27,10 @@ import { nbaPlayer, nbaPlayerOptions } from "../server/lib/nba-jerseys";
 import { fixedPrint } from "../server/lib/fixed-print";
 import { isBlackFridayActive } from "../server/lib/promotions";
 
-const OG_PROPERTIES = ["og:title", "og:description", "og:image"] as const;
+const PRODUCT_META = [
+  "og:title", "og:description", "og:image", "og:image:alt", "og:url", "og:type",
+  "twitter:title", "twitter:description", "twitter:image", "twitter:image:alt",
+] as const;
 
 type MetaSnapshot = {
   element: HTMLMetaElement | null;
@@ -43,18 +48,21 @@ function productUrl(produto: DbProduto): string {
 
 export default function ProductPage({ produtos, config }: { produtos: DbProduto[]; config: LojaConfig }) {
   const { id } = useParams<{ id: string; slug?: string }>();
-  const now = usePromotionClock();
+  const now = usePromotionClock(config);
   const location = useLocation();
   const navigate = useNavigate();
   const produto = produtos.find((item) => item.id === id);
   const { addToCart } = useCart();
-  const [genero, setGenero] = useState("Masculino");
+  const initialGender = produto?.feminino && location.state?.genero === "feminino" ? "Feminino" : "Masculino";
+  const [genero, setGenero] = useState(initialGender);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [tamanho, setTamanho] = useState("");
   const [personalizado, setPersonalizado] = useState(false);
   const [nomePersonalizado, setNomePersonalizado] = useState("");
   const [numeroPersonalizado, setNumeroPersonalizado] = useState("");
   const [feedback, setFeedback] = useState("");
+  const relatedProducts = useMemo(() => produto ? relatedProductsFor(produto, produtos) : [], [produto, produtos]);
+  const opcoesJogador = useMemo(() => produto ? nbaPlayerOptions(produto, produtos) : [], [produto, produtos]);
 
   useEffect(() => {
     if (!produto) return;
@@ -69,13 +77,14 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
       document.head.appendChild(descriptionMeta);
     }
 
-    const metaSnapshots = OG_PROPERTIES.map((property): MetaSnapshot & { property: string } => {
-      const element = document.head.querySelector<HTMLMetaElement>(`meta[property="${property}"]`);
+    const metaSnapshots = PRODUCT_META.map((property): MetaSnapshot & { property: typeof property } => {
+      const attr = property.startsWith("og:") ? "property" : "name";
+      const element = document.head.querySelector<HTMLMetaElement>(`meta[${attr}="${property}"]`);
       const created = !element;
       const meta = element ?? document.createElement("meta");
       const previousContent = meta.getAttribute("content");
       if (created) {
-        meta.setAttribute("property", property);
+        meta.setAttribute(attr, property);
         document.head.appendChild(meta);
       }
       return { property, element: meta, previousContent, created };
@@ -128,19 +137,23 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
     const description = `${produto.nome} — ${produto.time}, ${produto.tipo} ${produto.temporada}. Compre na RM Imports com frete grátis em Bezerros-PE.`;
 
     const viewEventKey = `product_viewed_${produto.id}`;
-    if (!sessionStorage.getItem(viewEventKey)) {
-      track("product_viewed", { product_id: produto.id, tipo: produto.tipo });
-      sessionStorage.setItem(viewEventKey, "1");
+    try {
+      if (!sessionStorage.getItem(viewEventKey)) {
+        track("product_viewed", { product_id: produto.id, tipo: produto.tipo });
+        sessionStorage.setItem(viewEventKey, "1");
+      }
+    } catch {
+      // Storage or analytics may be unavailable in private browsing.
     }
 
     document.title = title;
     descriptionMeta.setAttribute("content", description);
-    metaSnapshots.forEach(({ element, property }) => {
-      element?.setAttribute(
-        "content",
-        property === "og:title" ? title : property === "og:description" ? description : imageUrl,
-      );
-    });
+    const og = {
+      "og:title": title, "og:description": description, "og:image": imageUrl, "og:image:alt": produto.nome,
+      "og:url": absoluteUrl(productUrl(produto)), "og:type": "product",
+      "twitter:title": title, "twitter:description": description, "twitter:image": imageUrl, "twitter:image:alt": produto.nome,
+    };
+    metaSnapshots.forEach(({ element, property }) => element?.setAttribute("content", og[property]));
     canonical.setAttribute("href", absoluteUrl(productUrl(produto)));
 
     return () => {
@@ -173,7 +186,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
 
       structuredData.remove();
     };
-  }, [config, produto]);
+  }, [config, produto, now]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -182,13 +195,13 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
   }, [feedback]);
 
   useEffect(() => {
-    setGenero("Masculino");
+    setGenero(initialGender);
     setTamanho("");
     setPersonalizado(false);
     setNomePersonalizado("");
     setNumeroPersonalizado("");
     setFeedback("");
-  }, [produto?.id]);
+  }, [produto?.id, initialGender]);
 
   useEffect(() => {
     setLightboxIndex(null);
@@ -238,25 +251,8 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
     produto.temporada,
   );
   const images = parseImageUrls(produto.imagem_urls);
-  const currentIndex = produtos.findIndex((item) => item.id === produto.id);
-  const distanceAfterCurrent = (item: DbProduto) =>
-    (produtos.indexOf(item) - currentIndex + produtos.length) % produtos.length;
-  const relatedProducts = produtos
-    .filter((item) => item.id !== produto.id)
-    .sort((a, b) => {
-      const sameTeam = Number(b.time === produto.time) - Number(a.time === produto.time);
-      if (sameTeam !== 0) return sameTeam;
-
-      const matchingTags = (item: DbProduto) =>
-        Number(item.liga === produto.liga)
-        + Number(item.tipo === produto.tipo)
-        + Number(item.temporada === produto.temporada);
-      return matchingTags(b) - matchingTags(a) || distanceAfterCurrent(a) - distanceAfterCurrent(b);
-    })
-    .slice(0, 4);
   const tamanhosTipo = tamanhosDisponiveis(produto.tipo, genero === "Feminino");
   const jogadorPronto = nbaPlayer(produto);
-  const opcoesJogador = nbaPlayerOptions(produto, produtos);
   const estampaFixa = fixedPrint(produto.id);
   const blackFriday = isBlackFridayActive(config.black_friday, now);
   const printLabel = blackFriday ? blackFridayPrintLabel(produto) : null;
@@ -267,25 +263,35 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
   const imagensFemininas = parseImageUrls(produto.imagem_urls_feminina);
   const modeloFemininoComImagens = genero === "Feminino" && imagensFemininas.length > 0;
   const imagensDoModelo = modeloFemininoComImagens ? imagensFemininas : images;
+  const cacheDoModelo = modeloFemininoComImagens
+    ? produto.cached_image_urls?.slice(images.length) ?? null
+    : produto.cached_image_urls;
   const personalizacaoAtiva = personalizado && !semPersonalizacao;
   const adicionalTam = ADICIONAL_TAMANHO[tamanho] || 0;
   const adicionalPers = personalizacaoAtiva && !blackFriday ? precoPersonalizacao(produto.tipo) : adicionalEstampaFixa;
   const precoFinal = (priceInfo.promo ?? priceInfo.base) + adicionalTam + adicionalPers;
   const hasRealDiscount = priceInfo.promo != null && priceInfo.promo < priceInfo.base;
   const hasTimedPromotion = Boolean(priceInfo.endsAt && hasRealDiscount);
-  const formularioCompleto = Boolean(
-    tamanho && (!personalizacaoAtiva || (nomePersonalizado.trim() && numeroPersonalizado.trim())),
-  );
+  const nomeValido = nomePersonalizado.trim().length > 0 && nomePersonalizado.length <= 40;
+  const estampaValida = nomeValido && /^\d{1,4}$/.test(numeroPersonalizado);
+  const formularioCompleto = Boolean(tamanho && (!personalizacaoAtiva || estampaValida));
   const ctaLabel = !tamanho
-    ? "Selecione um tamanho"
-    : personalizacaoAtiva && (!nomePersonalizado.trim() || !numeroPersonalizado.trim())
-      ? "Preencha a personalização"
+    ? "Escolher tamanho"
+    : personalizacaoAtiva && !estampaValida
+      ? "Completar estampa"
       : "Adicionar ao carrinho";
   const from = location.state?.from;
   const returnPath = typeof from === "string" && from.startsWith("/") && !from.startsWith("//") ? from : "/";
 
   function handleAddToCart() {
-    if (!formularioCompleto) return;
+    if (!formularioCompleto) {
+      const field = !tamanho
+        ? document.getElementById("product-sizes")?.querySelector("button")
+        : document.getElementById(nomeValido ? "product-personalized-number" : "product-personalized-name");
+      field?.focus({ preventScroll: true });
+      field?.scrollIntoView({ block: "center" });
+      return;
+    }
 
     const item: CartItem = {
       productId: produtoAtual.id,
@@ -302,7 +308,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
       numeroPersonalizado: personalizacaoAtiva ? numeroPersonalizado.trim() : undefined,
       preco: precoFinal,
       precoBase: priceInfo.base + adicionalTam + (estampaGratisNaBlackFriday ? precoNormalEstampaFixa : adicionalPers),
-      cachedImageUrls: modeloFemininoComImagens ? null : produtoAtual.cached_image_urls,
+      cachedImageUrls: cacheDoModelo,
       ...(estampaFixa && { precoIncluiEstampaFixa: true }),
       ...(blackFriday && { blackFriday: true }),
     };
@@ -317,7 +323,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
   }
 
   return (
-    <div id="main-content" className="mx-auto max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-7xl px-4 pb-12 pt-5 sm:px-6 lg:px-8">
       <button
         type="button"
         onClick={() => navigate(returnPath, { state: { catalogKey: location.state?.catalogKey } })}
@@ -339,7 +345,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
         </svg>
         Voltar
       </button>
-      <nav className="flex flex-wrap items-center gap-2 text-sm text-text-muted mb-5" aria-label="Breadcrumb">
+      <nav className="hidden flex-wrap items-center gap-2 text-sm text-text-muted mb-5 sm:flex" aria-label="Breadcrumb">
         <Link to="/" className="text-accent hover:underline">Loja</Link>
         <span aria-hidden="true">/</span>
         {produto.liga ? (
@@ -364,7 +370,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
             alt={produto.nome}
             hoverZoom
             onImageClick={setLightboxIndex}
-            cachedImageUrls={modeloFemininoComImagens ? null : produto.cached_image_urls}
+            cachedImageUrls={cacheDoModelo}
           />
         </div>
 
@@ -433,9 +439,10 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
                 )}
               </div>
               <p className="mt-1 text-xs text-text-muted">Até 12x via Mercado Pago, sujeito a juros.</p>
+              <p className="mt-3 text-sm text-primary"><strong>Sob encomenda</strong> · Produção em até 7 dias úteis</p>
               {hasTimedPromotion && (
                 <div className="mt-2">
-                  <PromotionCountdown endsAt={priceInfo.endsAt} now={now} />
+                  <PromotionCountdown endsAt={priceInfo.endsAt} />
                 </div>
               )}
             </div>
@@ -475,10 +482,11 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
                     key={modelo}
                     type="button"
                     aria-pressed={genero === modelo}
-                    className={`rounded-md border border-border bg-card-bg px-4 py-2 text-sm transition-colors cursor-pointer ${
-                      genero === modelo ? "border-primary bg-primary text-white" : ""
+                    className={`min-h-11 rounded-md border px-4 py-2 text-sm transition-colors cursor-pointer ${
+                      genero === modelo ? "border-primary bg-primary text-white" : "border-border bg-card-bg"
                     }`}
                     onClick={() => {
+                      if (genero === modelo) return;
                       setGenero(modelo);
                       setTamanho("");
                     }}
@@ -489,12 +497,12 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
               </div>
             </fieldset>
 
-            <fieldset>
-              <legend className="mb-2 flex items-center justify-between gap-3 text-sm font-semibold text-text-muted">
-                <span>Tamanho</span>
-                <Link to="/tamanhos" className="text-xs font-medium text-accent hover:underline">Guia de tamanhos</Link>
-              </legend>
-              <div className="flex flex-wrap gap-2">
+            <fieldset aria-labelledby="size-heading">
+              <div className="mb-1 flex items-center justify-between gap-3">
+                <span id="size-heading" className="text-sm font-semibold text-text-muted">Tamanho</span>
+                <ProductSizeGuide tipo={produto.tipo} feminino={genero === "Feminino"} nome={produto.nome} tamanho={tamanho} />
+              </div>
+              <div id="product-sizes" className="flex flex-wrap gap-2">
                 {tamanhosTipo.map((t) => {
                   const adicional = ADICIONAL_TAMANHO[t] || 0;
                   return (
@@ -502,8 +510,8 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
                       key={t}
                       type="button"
                       aria-pressed={tamanho === t}
-                      className={`flex h-16 w-[60px] shrink-0 cursor-pointer flex-col items-center justify-center rounded-md border border-border bg-card-bg px-1 py-2 text-sm leading-tight transition-colors ${
-                        tamanho === t ? "border-primary bg-primary text-white" : ""
+                      className={`flex h-16 w-[60px] shrink-0 cursor-pointer flex-col items-center justify-center rounded-md border px-1 py-2 text-sm leading-tight transition-colors ${
+                        tamanho === t ? "border-primary bg-primary text-white" : "border-border bg-card-bg"
                       }`}
                        onClick={() => {
                          setTamanho(t);
@@ -537,24 +545,26 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
             {personalizacaoAtiva && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block text-sm font-semibold text-text-muted" htmlFor="product-personalized-name">
-                  Nome
+                  Nome <span className="text-xs font-normal">até 40 caracteres</span>
                   <input
                     id="product-personalized-name"
                     type="text"
                     value={nomePersonalizado}
-                    onChange={(event) => setNomePersonalizado(event.target.value.toUpperCase())}
+                    maxLength={40}
+                    onChange={(event) => setNomePersonalizado(event.target.value.toUpperCase().slice(0, 40))}
                     placeholder="ex: SILVA"
                     className="mt-2 w-full rounded-md border border-border bg-card-bg px-3 py-2 text-sm text-text-main"
                   />
                 </label>
                 <label className="block text-sm font-semibold text-text-muted" htmlFor="product-personalized-number">
-                  Número
+                  Número <span className="text-xs font-normal">até 4 dígitos</span>
                   <input
                     id="product-personalized-number"
                     type="text"
                     inputMode="numeric"
+                    maxLength={4}
                     value={numeroPersonalizado}
-                    onChange={(event) => setNumeroPersonalizado(event.target.value.replace(/[^0-9]/g, ""))}
+                    onChange={(event) => setNumeroPersonalizado(event.target.value.replace(/[^0-9]/g, "").slice(0, 4))}
                     placeholder="ex: 10"
                     className="mt-2 w-full rounded-md border border-border bg-card-bg px-3 py-2 text-sm text-text-main"
                   />
@@ -602,15 +612,20 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
             </div>
 
             <div className="space-y-2">
-              <p className="text-xs text-text-muted">Produção em até 7 dias úteis • entrega em até 30 dias úteis após a produção</p>
-              <button
-                type="button"
-                className="min-h-12 w-full cursor-pointer rounded-xl bg-accent px-5 text-sm font-bold text-white transition-colors hover:bg-[#d93648] disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={handleAddToCart}
-                disabled={!formularioCompleto}
-              >
-                {ctaLabel}
-              </button>
+              <p className="text-xs text-text-muted">Entrega grátis em Bezerros ou retirada em Caruaru em até 30 dias úteis após a produção.</p>
+              <div className="purchase-bar fixed inset-x-0 bottom-0 z-40 flex items-center gap-3 border-t border-border bg-card-bg px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_#11142912] sm:static sm:block sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none">
+                <div className="shrink-0 sm:hidden">
+                  <span className="block text-xs text-text-muted">{tamanho ? `Tam. ${tamanho}` : "Total"}</span>
+                  <strong className="text-base text-primary" aria-live="polite">{formatarMoeda(precoFinal)}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="min-h-12 flex-1 rounded-xl bg-accent px-3 text-sm font-bold text-white transition-colors hover:bg-[#b62639] sm:w-full sm:px-5"
+                  onClick={handleAddToCart}
+                >
+                  {ctaLabel}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -694,7 +709,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
                 <Link
                   key={related.id}
                   to={productUrl(related)}
-                  state={{ from: location.pathname }}
+                  state={{ from: location.pathname, genero: genero.toLowerCase() }}
                   className="group flex h-full flex-col overflow-hidden rounded-2xl border border-border bg-card-bg shadow-card transition-all hover:-translate-y-1 hover:border-accent/30 hover:shadow-card-hover motion-reduce:transform-none motion-reduce:transition-none"
                 >
                   <div className="aspect-square overflow-hidden bg-gray-100">
@@ -706,7 +721,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
                     />
                   </div>
                    <div className="flex flex-1 flex-col p-3 transition-colors duration-200 group-hover:bg-accent/5 group-focus-visible:bg-accent/5">
-                     <h3 className="min-h-10 line-clamp-2 font-semibold text-sm leading-5 text-text-main transition-colors duration-200 group-hover:text-accent group-focus-visible:text-accent">{related.nome}</h3>
+                     <h3 className="min-h-10 line-clamp-2 font-semibold text-sm leading-5 text-text-main transition-colors duration-200 group-hover:text-accent group-focus-visible:text-accent">{catalogTitle(related)}</h3>
                     <p className="mt-2 text-sm font-bold text-accent">
                       {formatarMoeda(relatedPriceInfo.promo ?? relatedPriceInfo.base)}
                     </p>
@@ -735,7 +750,7 @@ export default function ProductPage({ produtos, config }: { produtos: DbProduto[
           alt={produto.nome}
           initialIndex={lightboxIndex}
           onClose={() => setLightboxIndex(null)}
-          cachedImageUrls={modeloFemininoComImagens ? null : produto.cached_image_urls}
+          cachedImageUrls={cacheDoModelo}
         />
       )}
 

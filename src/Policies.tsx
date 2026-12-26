@@ -217,9 +217,10 @@ const POLICIES: Record<PolicyKind, Policy> = {
         heading: "Dados que podemos receber",
         content: (
           <p>
-            Podemos receber nome, telefone, endereço, e-mail, CPF, itens e informações do pedido, além das mensagens
-            trocadas com o suporte. O e-mail e o CPF são coletados para processar o pagamento e ajudar na análise de
-            segurança e prevenção a fraudes. O pagamento é processado pelo Mercado Pago, e a loja não armazena o número
+            Podemos receber nome, telefone, endereço, e-mail, itens e informações do pedido, além das mensagens
+            trocadas com o suporte. Não solicitamos CPF no formulário da loja. Registros de pedidos anteriores podem
+            conter CPF informado na época da compra. O provedor pode solicitar identificação no ambiente de pagamento.
+            O pagamento é processado pelo Mercado Pago, e a loja não armazena o número
             completo nem a senha do cartão.
           </p>
         ),
@@ -237,8 +238,9 @@ const POLICIES: Record<PolicyKind, Policy> = {
         heading: "Compartilhamento necessário",
         content: (
           <p>
-            O e-mail e o CPF são compartilhados com o Mercado Pago para processar o pagamento e ajudar na análise de
-            segurança. Compartilhamos somente o mínimo necessário com o Mercado Pago, com o Supabase e a infraestrutura que
+            O e-mail é compartilhado com o Mercado Pago para processar o pagamento. O CPF de pedidos anteriores,
+            quando disponível, também pode ser enviado para essa finalidade. Compartilhamos somente o mínimo necessário
+            com o Mercado Pago, com o Supabase e a infraestrutura que
             sustenta a loja, e com fornecedores ou serviços de logística quando isso for necessário para atender o pedido. O
             e-mail e o CPF não aparecem em registros públicos do pedido. A RM Imports não vende dados pessoais.
           </p>

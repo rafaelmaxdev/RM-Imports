@@ -1,9 +1,10 @@
+import { getOrderAccessToken, saveOrderAccessToken } from "./orderAccess";
 import { supabase } from "./supabase";
 import type { LojaConfig, OrderItem, OrderAddress, CachedImageMap, EstoqueItem, Cupom, OrderStatusEvent } from "../types";
 import { DEFAULT_CONFIG } from "../types";
 import { clearCache, getCached, setCache, isCacheStale } from "./cache";
 import { buildAdminOrderItems, type AdminOrderLine } from "./adminOrder";
-import { getOrderAccessToken, saveOrderAccessToken } from "./orderAccess";
+import { limitarDescontoCupom } from "../../server/lib/checkout";
 
 export interface DbProduto {
   id: string;
@@ -34,44 +35,77 @@ export function parseImageUrls(value: string[] | string | null | undefined): str
   return [];
 }
 
-export async function getProdutos(): Promise<DbProduto[]> {
-  const CACHE_KEY = "produtos";
-  const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const PRODUCT_FIELDS = "id,nome,liga,time,tipo,temporada,destaque,ordem_destaque,preco_customizado,promocao,promocao_tipo,promocao_valor,feminino,peca,created_at";
+const FULL_FIELDS = PRODUCT_FIELDS + ",imagem_urls,imagem_urls_feminina,yupoo_url,cached_image_urls";
+const CARD_FIELDS = PRODUCT_FIELDS + ",capa:imagem_urls->>0,cache_capa:cached_image_urls->0";
+const CARD_CACHE = "catalogo_capas_v1";
 
-  const cached = getCached<DbProduto[]>(CACHE_KEY);
-  if (cached) {
-    // Stale-while-revalidate: serve cached data immediately, refresh in background if stale
-    if (isCacheStale(CACHE_KEY, CACHE_TTL)) {
-      fetchProdutosFromDb().then((data) => setCache(CACHE_KEY, data)).catch((err) => console.warn("[db] background refresh produtos failed:", err));
-    }
-    return cached;
-  }
+type ProductRow = DbProduto & { capa?: string | null; cache_capa?: CachedImageMap[number] | null };
 
-  // No cache — fetch from Supabase
-  const data = await fetchProdutosFromDb();
-  setCache(CACHE_KEY, data);
-  return data;
+function normalizeProduct(row: ProductRow): DbProduto {
+  const { capa, cache_capa, ...product } = row;
+  return {
+    ...product,
+    yupoo_url: product.yupoo_url ?? "",
+    imagem_urls: parseImageUrls(capa ?? product.imagem_urls),
+    imagem_urls_feminina: parseImageUrls(product.imagem_urls_feminina),
+    cached_image_urls: cache_capa ? [cache_capa] : product.cached_image_urls,
+  };
 }
 
-async function fetchProdutosFromDb(): Promise<DbProduto[]> {
-  const { data, error } = await supabase
-    .from("produtos")
-    .select("id,nome,liga,time,tipo,temporada,imagem_urls,imagem_urls_feminina,yupoo_url,destaque,ordem_destaque,preco_customizado,promocao,promocao_tipo,promocao_valor,feminino,peca,cached_image_urls,created_at")
-    .order("created_at", { ascending: false });
+// Fetch every page of the compact index so local search and filters cover every team.
+async function fetchProducts(columns: string): Promise<DbProduto[]> {
+  const rows = new Map<string, DbProduto>();
+  const pageSize = 750;
+  let offset = 0;
+  for (;;) {
+    const { data, error, count } = await supabase.from("produtos")
+      .select(columns, { count: "exact" })
+      .order("created_at", { ascending: false })
+      .order("id")
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    if (!data?.length) break;
+    for (const row of data as unknown as ProductRow[]) rows.set(row.id, normalizeProduct(row));
+    offset += data.length;
+    if (count != null ? offset >= count : data.length < pageSize) break;
+  }
+  return [...rows.values()];
+}
 
+export function getCachedCatalog(): DbProduto[] | null {
+  return getCached<DbProduto[]>(CARD_CACHE);
+}
+
+let pendingCatalog: Promise<DbProduto[]> | null = null;
+export async function getCatalog(force = false): Promise<DbProduto[]> {
+  if (!force && !isCacheStale(CARD_CACHE)) {
+    const cached = getCachedCatalog();
+    if (cached) return cached;
+  }
+  if (!pendingCatalog) {
+    pendingCatalog = fetchProducts(CARD_FIELDS)
+      .then(rows => { setCache(CARD_CACHE, rows); return rows; })
+      .finally(() => { pendingCatalog = null; });
+  }
+  return pendingCatalog;
+}
+
+export function invalidateCatalog() {
+  clearCache(CARD_CACHE);
+  clearCache("produtos");
+}
+
+export async function getProduto(id: string): Promise<DbProduto | null> {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return null;
+  const { data, error } = await supabase.from("produtos").select(FULL_FIELDS).eq("id", id).maybeSingle();
   if (error) throw error;
-  if (!data) return [];
+  return data ? normalizeProduct(data as unknown as ProductRow) : null;
+}
 
-  const seen = new Set<string>();
-  return data.filter((p) => {
-    if (seen.has(p.id)) return false;
-    seen.add(p.id);
-    return true;
-  }).map((p) => ({
-    ...p,
-    imagem_urls: parseImageUrls(p.imagem_urls),
-    imagem_urls_feminina: parseImageUrls(p.imagem_urls_feminina),
-  }));
+// Management pages need all galleries, including images being edited.
+export async function getProdutos(): Promise<DbProduto[]> {
+  return fetchProducts(FULL_FIELDS);
 }
 
 /** Columns that actually exist in the Supabase 'produtos' table.
@@ -103,6 +137,7 @@ export async function addProduto(p: Omit<DbProduto, "id" | "created_at">): Promi
     .single();
 
   if (error) throw error;
+  invalidateCatalog();
   return data;
 }
 
@@ -116,6 +151,7 @@ export async function updateProduto(id: string, p: Partial<Omit<DbProduto, "id" 
     .single();
 
   if (error) throw error;
+  invalidateCatalog();
   return data;
 }
 
@@ -126,6 +162,7 @@ export async function deleteProduto(id: string): Promise<void> {
     .eq("id", id);
 
   if (error) throw error;
+  invalidateCatalog();
 }
 
 // ── Loja Config ──
@@ -134,9 +171,9 @@ export async function getLojaConfig(refresh = false): Promise<LojaConfig> {
   const CACHE_KEY = "loja_config";
   const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
-  const cached = getCached<LojaConfig>(CACHE_KEY);
-  if (!refresh && cached && !isCacheStale(CACHE_KEY, CACHE_TTL)) {
-    return cached;
+  if (!refresh && !isCacheStale(CACHE_KEY, CACHE_TTL)) {
+    const cached = getCached<LojaConfig>(CACHE_KEY);
+    if (cached) return cached;
   }
 
   const data = await fetchLojaConfigFromDb();
@@ -988,15 +1025,17 @@ export async function validarCupom(codigo: string, totalPedido: number, telefone
 }
 
 export function aplicarCupom(total: number, cupom: Cupom, subtotalBase?: number): number {
-  let desconto = cupom.tipo === "porcentagem" ? total * (cupom.valor / 100) : cupom.valor;
-  if (cupom.tipo === "porcentagem" && cupom.desconto_maximo !== null) {
-    desconto = Math.min(desconto, cupom.desconto_maximo);
+  // reservar_cupom rounds the discount, not the final total. Both inputs have two decimal places.
+  const totalCents = Math.round(total * 100);
+  const value = Math.round(cupom.valor * 100);
+  let discountCents = cupom.tipo === "porcentagem" ? Math.round(totalCents * value / 10_000) : value;
+  if (cupom.desconto_maximo != null) {
+    discountCents = Math.min(discountCents, Math.round(cupom.desconto_maximo * 100));
   }
   if (subtotalBase !== undefined) {
-    const sobra = Math.round(Math.max(0, subtotalBase * 0.20 - (subtotalBase - total)) * 100) / 100;
-    desconto = Math.min(desconto, sobra);
+    discountCents = Math.round(limitarDescontoCupom(discountCents / 100, total, subtotalBase) * 100);
   }
-  return Math.max(0, Math.round((total - desconto) * 100) / 100);
+  return Math.max(0, totalCents - discountCents) / 100;
 }
 
 export async function getCupomRevenue(codigo: string): Promise<{

@@ -1,73 +1,26 @@
-# React + TypeScript + Vite
+# RM Imports
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Loja em React e TypeScript, com Vite, APIs da Vercel, Supabase e Mercado Pago.
 
-Currently, two official plugins are available:
+## Desenvolvimento
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Use Node.js 22 e as dependências do projeto. Consulte `.env.example` para os nomes das variáveis. Não versionar credenciais.
 
-## React Compiler
+- Para abrir a vitrine, configure `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` e execute `npm run dev`. A leitura da vitrine usa diretamente o projeto indicado. Para testar o painel ou alterar dados, use um banco de homologação.
+- Para habilitar as APIs locais, crie `.env.development.local` com a URL e a chave pública do banco de teste e `DEV_SUPABASE_SERVICE_ROLE_KEY` do mesmo banco. Separe as configurações da produção, inclusive as de `.env` e `.env.local`. Se a URL ou a credencial de serviço coincidir com a produção, as APIs locais ficam desabilitadas. O Vite não encaminha requisições de compra para o site publicado.
+- Para testar pagamentos, use `VITE_MP_PUBLIC_KEY` de teste, `DEV_MP_ACCESS_TOKEN` com prefixo `TEST-` e `DEV_MP_WEBHOOK_SECRET`. Configure `DEV_APP_URL` se a origem for diferente de `http://localhost:5173`. A rotina de cancelamento usa `DEV_CRON_SECRET`. O ambiente local não grava no R2 de produção.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Verificação
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```sh
+npm test
+node --test scripts/lib/yupoo-nba.test.mjs
+npm run lint
+npm run build
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+A prévia estática em `npm run preview` testa o conteúdo de `dist`. As funções de compartilhamento e o sitemap dinâmico dependem das regras de `vercel.json`. Na prévia da Vercel, confira `/sitemap.xml` e os metadados do HTML inicial de dois produtos diferentes, incluindo foto, título e URL canônica. A função lê `dist/index.html` e usa somente a chave pública para consultar o catálogo.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## Implantação
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+Consulte [SUPABASE.md](SUPABASE.md) para a sequência de migrações, permissões e testes de estoque, pagamento e cancelamento. Valide primeiro em homologação com dados fictícios e o ambiente de teste do Mercado Pago.

@@ -5,7 +5,12 @@
       "schedule": "0 3 * * *"
     }
   ],
+  "functions": {
+    "api/catalog.ts": { "includeFiles": "dist/index.html" }
+  },
   "rewrites": [
+    { "source": "/sitemap.xml", "destination": "/api/catalog?sitemap=1" },
+    { "source": "/produto/:id/:slug*", "destination": "/api/catalog?id=:id" },
     { "source": "/api/(.*)", "destination": "/api/$1" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],

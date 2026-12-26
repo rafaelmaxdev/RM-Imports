@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { supabase } from "./lib/supabase";
-import { addProduto, updateProduto, deleteProduto, parseImageUrls } from "./lib/db";
+import { addProduto, updateProduto, deleteProduto, invalidateCatalog, parseImageUrls } from "./lib/db";
+import { precacheImages } from "./lib/precache";
+import { remapGalleryCache } from "../server/lib/image-variants";
 import type { DbProduto } from "./lib/db";
 import { getCachedImageUrl } from "./types";
 import { buscaPorPalavras } from "./lib/utils";
@@ -16,29 +18,6 @@ const EDICOES_NBA = [
   ["Classic Edition", "Classic Edition — retrô"],
   ["Especial", "Edição especial / colaboração"],
 ] as const;
-
-/** Pre-cache product images via the /api/precache endpoint, returns updated cached_image_urls */
-async function precacheProduto(produtoId: string): Promise<{ small?: string; medium?: string; large?: string }[] | null> {
-  try {
-    const { data: { session } } = await supabase.auth.getSession();
-    const token = session?.access_token;
-    if (!token) return null;
-    const res = await fetch("/api/precache", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${token}`,
-      },
-      body: JSON.stringify({ produtoId }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.cached_image_urls ?? null;
-  } catch (err) {
-    console.warn("[precache] Failed for", produtoId, err);
-    return null;
-  }
-}
 
 interface Time {
   id: string;
@@ -515,6 +494,23 @@ export default function ProdutoForm({
     return () => { document.body.style.overflow = ""; };
   }, [editandoId]);
   const [saving, setSaving] = useState(false);
+  const [cacheWarning, setCacheWarning] = useState("");
+
+  async function prepareGallery(product: DbProduto) {
+    setCacheWarning("");
+    try {
+      const result = await precacheImages(supabase, product.id);
+      if (result.cached_image_urls) {
+        invalidateCatalog();
+        // Another edit may have replaced this product while images were loading.
+        setProdutos(prev => prev.map(p => p === product ? { ...p, cached_image_urls: result.cached_image_urls } : p));
+      }
+      if (!result.totalFailed) return;
+    } catch (err) {
+      console.warn("[precache] Failed for", product.id, err);
+    }
+    setCacheWarning(`Produto salvo, mas algumas imagens de ${product.nome} ficaram pendentes. Use “Preparar imagens” no painel para tentar novamente.`);
+  }
 
   const [filtroTime, setFiltroTime] = useState("");
   const [filtroTipo, setFiltroTipo] = useState("");
@@ -616,11 +612,7 @@ export default function ProdutoForm({
       );
 
       setProdutos((prev) => [novo, ...prev]);
-      precacheProduto(novo.id).then((cachedUrls) => {
-        if (cachedUrls) {
-          setProdutos((prev) => prev.map((p) => (p.id === novo.id ? { ...p, cached_image_urls: cachedUrls } : p)));
-        }
-      });
+      void prepareGallery(novo);
       limparForm();
     } catch (err) {
       console.error("Erro ao adicionar:", err);
@@ -681,35 +673,28 @@ export default function ProdutoForm({
     setSaving(true);
 
     try {
-      const atualizado = await updateProduto(
-        editandoId,
-        toDbProduto({
-          nome,
-          liga,
-          time,
-          tipo,
-          temporada: periodo,
-          imagemUrls,
-          imagemUrlsFeminina: feminino ? imagemUrlsFeminina : [],
-          yupooUrl: produtos.find((p) => p.id === editandoId)?.yupoo_url ?? "",
-          destaque,
-          feminino,
-          peca,
-          promocao,
-          promocao_tipo: promocao ? promocaoTipo || null : null,
-          promocao_valor: promocao && promocaoTipo === "porcentagem" ? parseFloat(promocaoValor) || null : null,
-          preco_customizado: precoCustomizado ? parseFloat(precoCustomizado) : null,
-        })
-      );
-
-      setProdutos((prev) => prev.map((p) => (p.id === editandoId ? atualizado : p)));
-      // Pre-cache images in the background and update state with cached URLs
-      const editedId = editandoId;
-      precacheProduto(editedId).then((cachedUrls) => {
-        if (cachedUrls) {
-          setProdutos((prev) => prev.map((p) => (p.id === editedId ? { ...p, cached_image_urls: cachedUrls } : p)));
-        }
+      const anterior = produtos.find(p => p.id === editandoId);
+      const changes = toDbProduto({
+        nome,
+        liga,
+        time,
+        tipo,
+        temporada: periodo,
+        imagemUrls,
+        imagemUrlsFeminina: feminino ? imagemUrlsFeminina : [],
+        yupooUrl: anterior?.yupoo_url ?? "",
+        destaque,
+        feminino,
+        peca,
+        promocao,
+        promocao_tipo: promocao ? promocaoTipo || null : null,
+        promocao_valor: promocao && promocaoTipo === "porcentagem" ? parseFloat(promocaoValor) || null : null,
+        preco_customizado: precoCustomizado ? parseFloat(precoCustomizado) : null,
       });
+      if (anterior) changes.cached_image_urls = remapGalleryCache(anterior, changes);
+      const atualizado = await updateProduto(editandoId, changes);
+      setProdutos((prev) => prev.map((p) => (p.id === editandoId ? atualizado : p)));
+      void prepareGallery(atualizado);
       limparForm();
     } catch (err) {
       console.error("Erro ao salvar:", err);
@@ -1025,6 +1010,7 @@ export default function ProdutoForm({
   return (
     <>
       <div className="max-w-3xl mx-auto px-4 py-8">
+        {cacheWarning && <p role="status" className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">{cacheWarning}</p>}
         {/* Add form — only shown when NOT editing */}
         {!editandoId && (
           <>

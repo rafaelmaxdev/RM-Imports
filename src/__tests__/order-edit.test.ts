@@ -19,6 +19,15 @@ const real: EditProduct = {
 const edit = { ...itemEdit(original), productId: real.id, numeroPersonalizado: "11" };
 
 describe("troca de modelo no pedido", () => {
+  it("preserva o modelo do grupo promocional mesmo na peça paga e permite corrigir seu tamanho", () => {
+    const paid = { ...original, preco: 214.90, precoBase: 214.90, quantityGroup: 2 as const };
+    const products = new Map([[real.id, real]]);
+    expect(() => editItem(paid, edit, products, config)).toThrow("promoção por quantidade");
+    expect(editItem(paid, { ...itemEdit(paid), tamanho: "M" }, products, config))
+      .toEqual({ ...paid, tamanho: "M" });
+    expect(editItem({ ...paid, quantityGroup: undefined }, edit, products, config).productId).toBe(real.id);
+  });
+
   it("permite buscar e trocar após a Black Friday mesmo sem o produto original no catálogo", () => {
     expect(samePrice(original, real, "GG", config)).toBe(true);
     expect(editItem(original, edit, new Map([[real.id, real]]), config)).toEqual({

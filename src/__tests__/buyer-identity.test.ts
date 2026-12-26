@@ -5,6 +5,9 @@ const validEmail = "Buyer@example.com";
 const validCpf = "52998224725";
 
 describe("normalizeBuyerIdentity", () => {
+  it.each([undefined, null, ""])("accepts email without CPF (%s)", (cpf) => {
+    expect(normalizeBuyerIdentity({ email: validEmail, cpf })).toEqual({ email: validEmail });
+  });
   it("normalizes a valid buyer identity and preserves the email local-part case", () => {
     expect(normalizeBuyerIdentity({ email: `  ${validEmail} `, cpf: "529.982.247-25" })).toEqual({
       email: validEmail,

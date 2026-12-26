@@ -112,6 +112,7 @@ async function loadHandler(order: Record<string, unknown>, options: SupabaseOpti
 function orderWithPreference(mpPreferenceId?: string) {
   return {
     id: orderId,
+    created_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
     status: "pendente",
     total: 129.9,
     payment_method: "pix",
@@ -134,6 +135,29 @@ afterEach(() => {
 });
 
 describe("create-preference diagnostics", () => {
+  it("keeps the original order's deadline for a late preference and Pix", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    mocks.preferenceCreate.mockResolvedValue({ id: preferenceId, init_point: "https://mp.test/init" });
+    const order = orderWithPreference();
+    const handler = await loadHandler(order);
+    await handler(createRequest({ orderId }), createResponse());
+    const deadline = new Date(Date.parse(order.created_at) + 86_400_000).toISOString();
+    expect(mocks.preferenceCreate.mock.calls[0][0].body).toMatchObject({
+      expires: true, expiration_date_from: order.created_at, expiration_date_to: deadline, date_of_expiration: deadline,
+    });
+  });
+
+  it.each([undefined, preferenceId])("blocks expired orders including stored preference %s", async (stored) => {
+    const handler = await loadHandler({
+      ...orderWithPreference(stored),
+      created_at: new Date(Date.now() - 86_400_000).toISOString(),
+    });
+    const response = createResponse();
+    await handler(createRequest({ orderId }), response);
+    expect(response.statusCode).toBe(409);
+    expect(mocks.preferenceCreate).not.toHaveBeenCalled();
+  });
+
   it("logs a valid new device without exposing it and forwards the same SDK options", async () => {
     const consoleInfo = vi.spyOn(console, "info").mockImplementation(() => undefined);
     mocks.preferenceCreate.mockResolvedValue({ id: preferenceId, init_point: "https://mp.test/init" });

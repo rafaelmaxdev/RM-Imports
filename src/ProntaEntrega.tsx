@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { getEstoquePublico, getProdutosByIds, parseImageUrls } from "./lib/db";
-import { supabase } from "./lib/supabase";
+import { ProductSizeGuide } from "./SizeChart";
+import { catalogTitle } from "./lib/catalogDisplay";
 import type { DbProduto } from "./lib/db";
 import type { EstoqueItem, LojaConfig, PromocaoTipo, CachedImageMap, CartItem } from "./types";
 import { useCart } from "./CartContext";
@@ -21,6 +22,7 @@ import useBodyScrollLock from "./hooks/useBodyScrollLock";
 import usePromotionClock from "./hooks/usePromotionClock";
 import PromotionCountdown from "./PromotionCountdown";
 import { fixedPrint } from "../server/lib/fixed-print";
+import { calculateServerItemPrice } from "../server/lib/checkout";
 import { isBlackFridayActive } from "../server/lib/promotions";
 
 // ── Grouped product ──
@@ -35,6 +37,7 @@ interface GroupedProduct {
   feminino: boolean;
   stockTipo: "masculino" | "feminino" | "ambos";
   imagemUrls: string[];
+  imagemUrlsMasculina: string[];
   imagemUrlsFeminina: string[];
   yupooUrl: string;
   cachedImageUrls: CachedImageMap | null;
@@ -44,7 +47,19 @@ interface GroupedProduct {
   sizes: { tamanho: string; quantidade: number; personalizado: boolean; nome_personalizado?: string | null; numero_personalizado?: string | null; feminino: boolean }[];
 }
 
-type FeminineImagesRow = { imagem_urls_feminina: unknown };
+function stockPrices(product: GroupedProduct, sizes: GroupedProduct["sizes"], config: LojaConfig, now: number) {
+  const pricing = {
+    id: product.produto_id,
+    tipo: product.tipo,
+    time: product.time,
+    temporada: product.temporada,
+    preco_customizado: product.precoCustomizado,
+    promocao_tipo: product.promocaoTipo,
+    promocao_valor: product.promocaoValor,
+  };
+  return sizes.map(({ tamanho, personalizado }) =>
+    calculateServerItemPrice(pricing, { tamanho, personalizado, prontaEntrega: true }, config, now));
+}
 
 const TAMANHO_ORDER: Record<string, number> = {
   P: 0, M: 1, G: 2, GG: 3, G1: 4, G2: 5, G3: 6,
@@ -106,6 +121,7 @@ function groupEstoqueItems(estoque: EstoqueItem[], produtos: DbProduto[]): Group
       feminino: p?.feminino ?? false,
       stockTipo,
       imagemUrls: displayUrls,
+      imagemUrlsMasculina: masculineUrls,
       imagemUrlsFeminina: feminineUrls,
       yupooUrl: p?.yupoo_url ?? "",
       cachedImageUrls: p?.cached_image_urls ?? null,
@@ -143,34 +159,19 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
     cachedImageUrls: CachedImageMap | null;
   } | null>(null);
 
-  useBodyScrollLock(true);
-
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !lightbox && !document.querySelector("dialog[open]")) onClose();
     }
     document.addEventListener("keydown", handleKey);
     return () => document.removeEventListener("keydown", handleKey);
-  }, [onClose]);
+  }, [onClose, lightbox]);
 
-  const [feminineImages, setFeminineImages] = useState<string[]>([]);
-  useEffect(() => {
-    Promise.resolve(supabase.from("produtos").select("imagem_urls_feminina").eq("id", product.produto_id).single()).then(({ data }: { data: FeminineImagesRow | null }) => {
-      const raw = data?.imagem_urls_feminina;
-      if (raw) {
-        const fem = Array.isArray(raw)
-          ? raw.filter((url): url is string => typeof url === "string" && Boolean(url))
-          : typeof raw === "string" ? [raw] : [];
-        setFeminineImages(fem);
-      }
-    }).catch((err) => console.warn("[ProntaEntrega] feminine images fetch failed:", err));
-  }, [product.produto_id]);
-  const isFeminineMode = genero === "Feminino" && feminineImages.length > 0;
-
-  const allImages =
-    isFeminineMode
-      ? feminineImages
-      : product.imagemUrls;
+  const isFeminineMode = genero === "Feminino" && product.imagemUrlsFeminina.length > 0;
+  const allImages = isFeminineMode ? product.imagemUrlsFeminina : product.imagemUrlsMasculina;
+  const modelCache = isFeminineMode
+    ? product.cachedImageUrls?.slice(product.imagemUrlsMasculina.length) ?? null
+    : product.cachedImageUrls;
 
   const availableSizes = product.sizes.filter((s) => {
     const isFeminino = genero === "Feminino";
@@ -185,7 +186,7 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
     } else {
       setSelectedIdx(null);
     }
-  }, [availableSizes.length]);
+  }, [availableSizes.length, genero]);
 
   // Pricing
   const priceInfo = getPrecoProduto(
@@ -204,29 +205,20 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
   const { base, promo, emPromocao, badge, discountLabel } = priceInfo;
   const peMarkup = config.pronta_entrega_markup ?? 20;
 
-  const allPrices = availableSizes.map(s => {
-    const add = ADICIONAL_TAMANHO[s.tamanho] || 0;
-    const pers = s.personalizado && !blackFriday ? precoPersonalizacao(product.tipo) : 0;
-    const pb = Math.round((base + add + pers + peMarkup) * 100) / 100;
-    const pf = promo === null ? pb : (estampaFixa || blackFriday) ? promo + add + peMarkup : Math.round((pb * promo / base));
-    return { precoBase: pb, precoFinal: pf };
-  });
+  const allPrices = stockPrices(product, availableSizes, config, now);
   const minPrecoBase = Math.min(...allPrices.map(p => p.precoBase));
   const maxPrecoBase = Math.max(...allPrices.map(p => p.precoBase));
-  const minPrecoFinal = Math.min(...allPrices.map(p => p.precoFinal));
-  const maxPrecoFinal = Math.max(...allPrices.map(p => p.precoFinal));
+  const minPrecoFinal = Math.min(...allPrices.map(p => p.preco));
+  const maxPrecoFinal = Math.max(...allPrices.map(p => p.preco));
   const showRange = maxPrecoFinal > minPrecoFinal;
 
   const selectedSizeInfo = selectedIdx !== null ? availableSizes[selectedIdx] ?? null : null;
   const selectedTam = selectedSizeInfo?.tamanho ?? "";
   const adicionalTam = ADICIONAL_TAMANHO[selectedTam] || 0;
-  const adicionalPers = selectedSizeInfo?.personalizado && !blackFriday ? precoPersonalizacao(product.tipo) : 0;
-  const precoBaseMarcado = Math.round((base + adicionalTam + adicionalPers + peMarkup) * 100) / 100;
-  const precoPromoMarcado = promo === null ? null : estampaFixa || blackFriday
-    ? promo + adicionalTam + peMarkup
-    : Math.round((precoBaseMarcado * promo / base));
-  const prontaEntregaPrice = precoPromoMarcado ?? precoBaseMarcado;
-  const prontaEntregaBasePrice = precoBaseMarcado;
+  const adicionalPers = selectedSizeInfo?.personalizado && !blackFriday && !estampaFixa ? precoPersonalizacao(product.tipo) : 0;
+  const selectedPrice = selectedIdx !== null ? allPrices[selectedIdx] : null;
+  const prontaEntregaPrice = selectedPrice?.preco ?? minPrecoFinal;
+  const prontaEntregaBasePrice = selectedPrice?.precoBase ?? minPrecoBase;
 
   function handleConfirm() {
     if (selectedIdx === null || !selectedSizeInfo) {
@@ -248,12 +240,12 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
       nomePersonalizado: selectedSizeInfo.personalizado ? (selectedSizeInfo.nome_personalizado ?? undefined) : undefined,
       numeroPersonalizado: selectedSizeInfo.personalizado ? (selectedSizeInfo.numero_personalizado ?? undefined) : undefined,
       preco: prontaEntregaPrice,
-      precoBase: priceInfo.base + adicionalTam + adicionalPers,
+      precoBase: prontaEntregaBasePrice,
       prontaEntrega: true,
       peMarkup,
-      cachedImageUrls: product.cachedImageUrls,
-      ...(estampaFixa && { precoIncluiEstampaFixa: true, precoBase: prontaEntregaBasePrice }),
-      ...(blackFriday && { blackFriday: true, precoBase: prontaEntregaBasePrice }),
+      cachedImageUrls: modelCache,
+      ...(estampaFixa && { precoIncluiEstampaFixa: true }),
+      blackFriday,
     };
 
     addToCart(item);
@@ -290,15 +282,16 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
           {allImages.length > 0 && (
             <div className="mb-4 -mx-6 -mt-2">
               <ImageCarousel
+                key={genero}
                 images={allImages}
                 alt={product.nome}
-                cachedImageUrls={product.stockTipo === "masculino" ? product.cachedImageUrls : null}
+                cachedImageUrls={modelCache}
                 onImageClick={(i) =>
                   setLightbox({
                     images: allImages,
                     alt: product.nome,
                     index: i,
-                    cachedImageUrls: product.stockTipo === "masculino" ? product.cachedImageUrls : null,
+                    cachedImageUrls: modelCache,
                   })
                 }
               />
@@ -330,7 +323,7 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
             )}
             {priceInfo.endsAt && promo != null && promo < base && (
               <div className="mt-2">
-                <PromotionCountdown endsAt={priceInfo.endsAt} now={now} />
+                <PromotionCountdown endsAt={priceInfo.endsAt} />
               </div>
             )}
           </div>
@@ -345,11 +338,13 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
                   return (
                     <button
                       key={g}
+                      disabled={count === 0}
+                      aria-pressed={genero === g}
                       className={`px-4 py-2 border border-border bg-card-bg rounded-md cursor-pointer text-sm transition-colors ${
                         genero === g ? "bg-primary text-white border-primary" : ""
                       } ${count === 0 ? "opacity-40 cursor-not-allowed" : ""}`}
                       onClick={() => {
-                        if (count === 0) return;
+                        if (count === 0 || genero === g) return;
                         setGenero(g);
                         setSelectedIdx(null);
                         setErro("");
@@ -365,7 +360,10 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
 
           {/* Size selection — only sizes in stock */}
           <div className="mb-4">
-            <label className="block text-sm font-semibold text-text-muted mb-2">Tamanho</label>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-text-muted">Tamanho</span>
+              <ProductSizeGuide tipo={product.tipo} feminino={genero === "Feminino"} nome={product.nome} tamanho={selectedTam} />
+            </div>
             {availableSizes.length === 0 ? (
               <p className="text-sm text-text-muted">
                 Nenhum tamanho disponível para {genero.toLowerCase()} no momento.
@@ -375,6 +373,7 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
                 {availableSizes.map((s, idx) => (
                   <button
                     key={`${s.tamanho}-${idx}`}
+                    aria-pressed={selectedIdx === idx}
                     className={`px-3 py-1.5 border border-border bg-card-bg rounded-md cursor-pointer text-sm transition-colors flex flex-col items-center gap-0.5 ${
                       selectedIdx === idx ? "bg-primary text-white border-primary" : ""
                     }`}
@@ -493,7 +492,7 @@ function ProntaEntregaDetailModal({ product, config, now, onClose }: DetailModal
 // ── Page component ──
 
 export default function ProntaEntrega({ config }: { config: LojaConfig }) {
-  const now = usePromotionClock();
+  const now = usePromotionClock(config);
 
   useEffect(() => {
     document.title = "Pronta Entrega — RM Imports";
@@ -735,24 +734,16 @@ export default function ProntaEntrega({ config }: { config: LojaConfig }) {
                 p.temporada,
                 p.produto_id,
               );
-              const estampaFixa = fixedPrint(p.produto_id);
-              const blackFriday = isBlackFridayActive(config.black_friday, now);
-              const peMarkup = config.pronta_entrega_markup ?? 20;
-              const { base, promo, emPromocao, badge, discountLabel } = priceInfo;
-              const prices = p.sizes.map(s => {
-                const adicionalTam = ADICIONAL_TAMANHO[s.tamanho] || 0;
-                const adicionalPers = s.personalizado && !blackFriday ? precoPersonalizacao(p.tipo) : 0;
-                const precoBase = Math.round((base + adicionalTam + adicionalPers + peMarkup) * 100) / 100;
-                const precoFinal = promo === null ? precoBase : estampaFixa || blackFriday
-                  ? promo + adicionalTam + peMarkup
-                  : Math.round((precoBase * promo / base));
-                return { precoBase, precoFinal };
-              });
+              const { promo, emPromocao, badge, discountLabel } = priceInfo;
+              const prices = stockPrices(p, p.sizes, config, now);
               const minPrecoBase = Math.min(...prices.map(p => p.precoBase));
               const maxPrecoBase = Math.max(...prices.map(p => p.precoBase));
-              const minPrecoFinal = Math.min(...prices.map(p => p.precoFinal));
-              const maxPrecoFinal = Math.max(...prices.map(p => p.precoFinal));
+              const minPrecoFinal = Math.min(...prices.map(p => p.preco));
+              const maxPrecoFinal = Math.max(...prices.map(p => p.preco));
               const showRange = maxPrecoFinal > minPrecoFinal;
+              const galleryCache = p.stockTipo === "feminino" && p.imagemUrlsFeminina.length
+                ? p.cachedImageUrls?.slice(p.imagemUrlsMasculina.length) ?? null
+                : p.cachedImageUrls;
 
               return (
                 <div
@@ -777,13 +768,13 @@ export default function ProntaEntrega({ config }: { config: LojaConfig }) {
                         <ImageCarousel
                           images={p.imagemUrls}
                           alt={p.nome}
-                          cachedImageUrls={p.stockTipo === "masculino" ? p.cachedImageUrls : null}
+                          cachedImageUrls={galleryCache}
                           onImageClick={(i) =>
                             setLightbox({
                               images: p.imagemUrls,
                               alt: p.nome,
                               index: i,
-                              cachedImageUrls: p.stockTipo === "masculino" ? p.cachedImageUrls : null,
+                              cachedImageUrls: galleryCache,
                             })
                           }
                         />
@@ -806,8 +797,8 @@ export default function ProntaEntrega({ config }: { config: LojaConfig }) {
 
                   {/* Info */}
                   <div className="p-2.5 sm:p-4 flex flex-col flex-1">
-                    <div className="font-semibold text-xs sm:text-[0.95rem] mb-1 sm:mb-2 line-clamp-2 min-h-[2.5em] sm:min-h-[2.6em]">
-                      {p.nome}
+                    <div className="font-semibold text-sm sm:text-[0.95rem] mb-1 sm:mb-2 line-clamp-2 min-h-[2.5em] sm:min-h-[2.6em]" title={p.nome}>
+                      {catalogTitle(p)}
                     </div>
 
                     {/* Tags */}

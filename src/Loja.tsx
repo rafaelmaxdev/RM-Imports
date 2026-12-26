@@ -1,6 +1,8 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { saveCatalogPosition } from "./lib/catalogPosition";
+import { catalogTitle } from "./lib/catalogDisplay";
 
 const META_DESC = "RM Imports — Camisas de time e outros importados. Frete grátis em Bezerros-PE.";
 const CURRENT_TIME = Date.now();
@@ -82,10 +84,14 @@ function grupoDoCatalogo(tipo: string): number {
   return 2;
 }
 
+function FilterPanel({ open, children }: { open: boolean; children: ReactNode }) {
+  return open ? createPortal(children, document.body) : children;
+}
+
 export default function Loja({ produtos, config, initialCount = 12 }: { produtos: DbProduto[]; config: LojaConfig; initialCount?: number }) {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const now = usePromotionClock();
+  const now = usePromotionClock(config);
   const blackFriday = isBlackFridayActive(config.black_friday, now);
 
   useEffect(() => {
@@ -95,7 +101,10 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
 
   const categoriaSelecionada = searchParams.get("temporada") === "2026" ? "2026" : searchParams.get("liga") || "Todas";
   const filtroTime = searchParams.get("time") || "";
-  const filtroTipo = searchParams.get("tipo") || "";
+  const legacyFeminino = searchParams.get("tipo") === "__feminino__";
+  const filtroTipo = legacyFeminino ? "" : searchParams.get("tipo") || "";
+  const generoParam = searchParams.get("genero");
+  const filtroGenero = legacyFeminino || generoParam === "feminino" ? "feminino" : generoParam === "masculino" ? "masculino" : "";
   const filtroBusca = searchParams.get("busca") || "";
   const ordemParam = searchParams.get("ordem");
   const ordenacao: Ordenacao =
@@ -126,6 +135,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
     categoriaSelecionada !== "Todas" ||
     Boolean(filtroTime) ||
     Boolean(filtroTipo) ||
+    Boolean(filtroGenero) ||
     Boolean(filtroBusca) ||
     ordenacao !== "padrao" ||
     precoMin !== undefined ||
@@ -135,7 +145,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
   const [pagination, setPagination] = useState({ key: filterKey, count: initialCount });
   const visibleCount = pagination.key === filterKey ? pagination.count : 12;
   const productLinkProps = {
-    state: { from: location.pathname + location.search + location.hash, catalogKey: location.key },
+    state: { from: location.pathname + location.search + location.hash, catalogKey: location.key, genero: filtroGenero },
     onClick: () => saveCatalogPosition(location.key, { scrollY: window.scrollY, visibleCount }),
   };
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
@@ -219,7 +229,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
 
   const closeFilters = () => {
     setShowFilters(false);
-    filterButtonRef.current?.focus();
+    filterButtonRef.current?.focus({ preventScroll: true });
   };
 
   useEffect(() => {
@@ -251,7 +261,11 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
   useEffect(() => {
     if (!showFilters) return;
 
-    filterCloseButtonRef.current?.focus();
+    filterCloseButtonRef.current?.focus({ preventScroll: true });
+    const desktop = window.matchMedia("(min-width: 640px)");
+    const handleResize = () => {
+      if (desktop.matches) setShowFilters(false);
+    };
 
     const handleFilterKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -279,8 +293,12 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
       }
     };
 
+    desktop.addEventListener("change", handleResize);
     window.addEventListener("keydown", handleFilterKeyDown);
-    return () => window.removeEventListener("keydown", handleFilterKeyDown);
+    return () => {
+      desktop.removeEventListener("change", handleResize);
+      window.removeEventListener("keydown", handleFilterKeyDown);
+    };
   }, [showFilters]);
 
   useEffect(() => {
@@ -296,6 +314,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
       nome: normalizeNome(p.nome),
       time: normalizeNome(p.time),
       liga: normalizeNome(p.liga),
+      busca: normalizarBusca([normalizeNome(p.nome), normalizeNome(p.time), p.liga, p.tipo, p.temporada].join(" ")),
     }));
   }, [produtos]);
 
@@ -386,19 +405,11 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
     if (filtroTime) {
       res = res.filter((p) => p.time === filtroTime);
     }
-    if (filtroTipo) {
-      if (filtroTipo === "__feminino__") {
-        res = res.filter((p) => p.feminino);
-      } else {
-        res = res.filter((p) => p.tipo === filtroTipo);
-      }
-    }
+    if (filtroTipo) res = res.filter((p) => p.tipo === filtroTipo);
+    if (filtroGenero === "feminino") res = res.filter((p) => p.feminino);
     if (filtroBusca) {
       const words = normalizarBusca(filtroBusca).split(" ").filter(Boolean);
-      res = res.filter((p) => {
-        const campos = normalizarBusca([p.nome, p.time, p.tipo, p.temporada].join(" "));
-        return words.every((w) => campos.includes(w));
-      });
+      res = res.filter((p) => words.every((w) => p.busca.includes(w)));
     }
     if (precoMin !== undefined) {
       res = res.filter((p) => (priceCache.get(p.id) ?? 0) >= precoMin);
@@ -442,7 +453,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
     }
 
     return res;
-  }, [produtosNormalizados, categoriaSelecionada, filtroTime, filtroTipo, filtroBusca, ordenacao, precoMin, precoMax, priceCache]);
+  }, [produtosNormalizados, categoriaSelecionada, filtroTime, filtroTipo, filtroGenero, filtroBusca, ordenacao, precoMin, precoMax, priceCache]);
 
   const timesDisponiveis = useMemo(() => {
     let res = [...produtosNormalizados];
@@ -487,7 +498,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
   }, [heroItems.length]);
 
   useEffect(() => {
-    if (heroItems.length <= 1) return;
+    if (heroItems.length <= 1 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const timer = window.setInterval(() => moveHero(1), 4500);
     return () => window.clearInterval(timer);
   }, [moveHero, heroItems.length]);
@@ -524,28 +535,54 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
     : null;
 
   useEffect(() => {
-    heroItems.forEach((heroItem) => {
-      const imageSource = parseImageUrls(heroItem.imagem_urls)[0];
-      if (!imageSource) return;
-
-      const image = new Image();
-      image.src = getCachedImageUrl(imageSource, heroItem.cached_image_urls, 0, "large");
-      if (image.decode) void image.decode().catch(() => undefined);
-    });
-  }, [heroItems]);
+    if (heroItems.length <= 1) return;
+    const next = heroItems[(heroPosition + 1) % heroItems.length];
+    const source = parseImageUrls(next.imagem_urls)[0];
+    if (!source) return;
+    const image = new Image();
+    image.fetchPriority = "low";
+    image.src = getCachedImageUrl(source, next.cached_image_urls, 0, "large");
+  }, [heroItems, heroPosition]);
   const activeFilterCount = [
     categoriaSelecionada !== "Todas",
     Boolean(filtroTime),
     Boolean(filtroTipo),
+    Boolean(filtroGenero),
     precoMin !== undefined,
     precoMax !== undefined,
   ].filter(Boolean).length;
-  const refinamentosAtivos = Boolean(filtroTime) || Boolean(filtroTipo) || Boolean(filtroBusca) || precoMin !== undefined || precoMax !== undefined;
+  const refinamentosAtivos = Boolean(filtroTime) || Boolean(filtroTipo) || Boolean(filtroGenero) || Boolean(filtroBusca) || precoMin !== undefined || precoMax !== undefined;
   const categoriaSemProdutos = categoriaSelecionada !== "Todas" && !refinamentosAtivos;
 
   return (
-    <div id="main-content">
-      <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 sm:pt-7 lg:px-8">
+    <div>
+      <div className="mx-auto max-w-7xl px-4 pt-3 sm:px-6 sm:pt-7 lg:px-8">
+        <form
+          role="search"
+          className="mb-3 flex items-center rounded-xl border border-border bg-card-bg shadow-card sm:hidden"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const input = event.currentTarget.querySelector("input");
+            const value = input?.value.trim();
+            input?.blur();
+            setSearchParams(value ? { busca: value } : {});
+            window.requestAnimationFrame(() => document.getElementById("catalogo")?.scrollIntoView());
+          }}
+        >
+          <label className="sr-only" htmlFor="busca-inicial">Buscar em todo o catálogo</label>
+          <input
+            key={filtroBusca}
+            id="busca-inicial"
+            type="search"
+            enterKeyHint="search"
+            defaultValue={filtroBusca}
+            placeholder="Buscar time, jogador ou camisa"
+            className="h-12 min-w-0 flex-1 rounded-l-xl px-3 text-base"
+          />
+          <button type="submit" aria-label="Buscar no catálogo" className="mr-0.5 grid size-11 shrink-0 place-items-center rounded-xl bg-primary text-white">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+          </button>
+        </form>
         <section
           className={`relative isolate overflow-hidden rounded-[24px] text-white shadow-[0_28px_80px_rgba(17,20,41,.22)] sm:rounded-[32px] ${blackFriday ? "bg-[#12100e] ring-1 ring-[#f2cd6b]/35" : "bg-primary"}`}
           aria-labelledby="hero-title"
@@ -559,25 +596,25 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
             </div>
           )}
           <div className="relative grid min-h-[470px] items-center lg:grid-cols-[1.05fr_.95fr]">
-            <div className="px-6 py-10 sm:px-10 sm:py-14 lg:px-16 lg:py-20">
-              <h1 id="hero-title" className="max-w-2xl text-4xl font-black leading-[1.02] tracking-[-0.04em] sm:text-6xl lg:text-7xl">
+            <div className="px-4 py-5 sm:px-10 sm:py-14 lg:px-16 lg:py-20">
+              <h1 id="hero-title" className="max-w-2xl text-[clamp(1.375rem,7.3vw,2.25rem)] font-black leading-[1.06] tracking-[-0.04em] sm:text-6xl lg:text-7xl">
                 {blackFriday ? <>Black Friday<br /><span className="text-[#f9d676]">{BLACK_FRIDAY_DISCOUNT}% de desconto</span></>
                   : <>Vista o jogo.<br /><span className="text-white/55">Carregue a história.</span></>}
               </h1>
-              <p className="mt-5 max-w-lg text-sm leading-6 text-white/70 sm:text-base sm:leading-7">
+              <p className={`mt-3 max-w-lg text-sm leading-6 text-white/80 sm:mt-5 sm:block sm:text-base sm:leading-7 ${blackFriday ? "" : "hidden"}`}>
                 {blackFriday ? "Em todo o catálogo, com personalização grátis nas camisas que aceitam nome e número."
                   : "Camisas atuais e retrô escolhidas para quem leva o time além dos 90 minutos."}
               </p>
               {blackFriday && config.black_friday && config.black_friday !== "manual" && (
                 <div className="mt-4 inline-flex rounded-xl border border-[#f9d676]/30 bg-black/35 px-3 py-2">
-                  <PromotionCountdown endsAt={config.black_friday} now={now} compact />
+                  <PromotionCountdown endsAt={config.black_friday} compact />
                 </div>
               )}
-              <div className="mt-7 flex flex-col gap-3 sm:flex-row">
-                <Link to="/#catalogo" className={`inline-flex min-h-12 items-center justify-center rounded-full px-6 text-sm font-bold transition-transform hover:-translate-y-0.5 ${blackFriday ? "bg-[#f9d676] text-[#17130a] hover:bg-[#ffe8a6]" : "bg-accent text-white hover:bg-[#ff5364]"}`}>
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:mt-7 sm:flex sm:gap-3">
+                <Link to="/#catalogo" className={`inline-flex min-h-11 items-center justify-center rounded-full px-2 text-center text-xs font-bold transition-transform hover:-translate-y-0.5 sm:min-h-12 sm:px-6 sm:text-sm ${blackFriday ? "bg-[#f9d676] text-[#17130a] hover:bg-[#ffe8a6]" : "bg-accent text-white hover:bg-[#b62639]"}`}>
                   {blackFriday ? "Ver ofertas da Black Friday" : "Explorar coleção"}
                 </Link>
-                <Link to="/pronta-entrega" className="inline-flex min-h-12 items-center justify-center rounded-full border border-white/20 px-6 text-sm font-bold text-white transition-colors hover:bg-white/10">
+                <Link to="/pronta-entrega" className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/30 px-2 text-center text-xs font-bold text-white transition-colors hover:bg-white/10 sm:min-h-12 sm:px-6 sm:text-sm">
                   Ver pronta entrega
                 </Link>
               </div>
@@ -600,7 +637,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                           </div>
                         </div>
                         <div className="flex flex-wrap items-end justify-between gap-2">
-                          {ofertas.global.endsAt ? <PromotionCountdown endsAt={ofertas.global.endsAt} now={now} compact /> : <span className="text-xs font-semibold text-accent">Oferta ativa</span>}
+                          {ofertas.global.endsAt ? <PromotionCountdown endsAt={ofertas.global.endsAt} compact /> : <span className="text-xs font-semibold text-white">Oferta ativa</span>}
                           <Link to="/#catalogo" className="ml-auto self-end text-right text-sm font-bold text-white hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-primary">Ver camisas →</Link>
                         </div>
                       </article>
@@ -617,12 +654,12 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                            <div className="min-w-0">
                                <h3 className="truncate text-sm leading-tight font-bold text-white">{labels.title}</h3>
                               {labels.subtitle && <p className="truncate text-xs font-semibold text-white/70">{labels.subtitle}</p>}
-                              <p className="mt-0.5 text-sm leading-tight font-semibold text-accent">{offer.label}</p>
+                              <p className="mt-0.5 text-sm leading-tight font-semibold text-rose-200">{offer.label}</p>
                              <p className="text-[10px] text-white/55">{offer.productCount} {offer.productCount === 1 ? "produto" : "produtos"} disponíveis</p>
                            </div>
                          </div>
                          <div className="flex flex-wrap items-end justify-between gap-2">
-                           {offer.endsAt ? <PromotionCountdown endsAt={offer.endsAt} now={now} compact /> : <span className="text-xs font-semibold text-accent">Oferta ativa</span>}
+                           {offer.endsAt ? <PromotionCountdown endsAt={offer.endsAt} compact /> : <span className="text-xs font-semibold text-white">Oferta ativa</span>}
                            <Link to={`/?time=${encodeURIComponent(offer.time)}#catalogo`} aria-label={`Ver camisas do ${offer.time}`} className="ml-auto self-end text-right text-sm font-bold text-white hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-primary">Ver camisas →</Link>
                          </div>
                        </article>
@@ -634,7 +671,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
             </div>
             {heroProduct && heroImage && (
               <div
-                className="relative mx-5 mb-5 min-h-[330px] overflow-hidden rounded-[20px] bg-white/5 sm:mx-8 sm:mb-8 lg:m-8 lg:ml-0 lg:min-h-[520px]"
+                className="relative mx-4 mb-4 min-h-[clamp(285px,80vw,360px)] overflow-hidden rounded-[20px] bg-white/5 sm:mx-8 sm:mb-8 sm:min-h-[330px] lg:m-8 lg:ml-0 lg:min-h-[520px]"
               >
                 {heroPreviousProduct && heroPreviousImage && (
                   <Link
@@ -845,6 +882,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                 }
                 next.delete("time");
                 next.delete("tipo");
+                next.delete("genero");
                 next.delete("busca");
                 return next;
               });
@@ -856,8 +894,8 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
         </div>
       </nav>
 
-      <div className="mb-4 grid grid-cols-[1fr_auto] gap-2 sm:hidden">
-        <div className="relative">
+      <div className="mb-4 grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:hidden">
+        <div className="relative min-w-0">
           <label htmlFor="busca-mobile" className="sr-only">Buscar produtos</label>
           <svg className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-text-muted" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
           <input
@@ -872,8 +910,8 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                 return next;
               }, { replace: true });
             }}
-            placeholder="Buscar time ou camisa"
-            className="h-12 w-full rounded-xl border border-border bg-card-bg pl-11 pr-12 text-sm shadow-card"
+            placeholder="Buscar"
+            className="h-12 w-full rounded-xl border border-border bg-card-bg pl-11 pr-9 text-sm shadow-card"
           />
           {filtroBusca !== "" && (
             <button
@@ -886,15 +924,16 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
             </button>
           )}
         </div>
-        <button ref={filterButtonRef} type="button" onClick={() => setShowFilters(true)} className="relative flex h-12 items-center gap-2 rounded-xl border border-border bg-card-bg px-4 text-sm font-bold text-primary shadow-card" aria-label="Abrir filtros">
+        <button ref={filterButtonRef} type="button" aria-haspopup="dialog" aria-expanded={showFilters} onClick={() => setShowFilters(true)} className="relative flex h-12 items-center gap-2 rounded-xl border border-border bg-card-bg px-3 text-sm font-bold text-primary shadow-card" aria-label="Abrir filtros">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
           Filtros
           {activeFilterCount > 0 && <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1 text-[10px] text-white">{activeFilterCount}</span>}
         </button>
       </div>
 
-      {showFilters && <button type="button" className="fixed inset-0 z-[1090] bg-primary/60 backdrop-blur-sm sm:hidden" onClick={closeFilters} aria-label="Fechar filtros" />}
-      <div ref={filterDrawerRef} className={`${showFilters ? "fixed inset-x-3 bottom-3 z-[1100] grid max-h-[84dvh] grid-cols-2 overflow-y-auto rounded-3xl bg-card-bg p-4 shadow-2xl" : "hidden"} gap-3 sm:static sm:my-5 sm:flex sm:max-h-none sm:flex-wrap sm:overflow-visible sm:rounded-2xl sm:border sm:border-border sm:bg-card-bg sm:p-4 sm:shadow-card`} role={showFilters ? "dialog" : undefined} aria-modal={showFilters ? "true" : undefined} aria-label="Filtros do catálogo">
+      <FilterPanel open={showFilters}>
+      {showFilters && <div className="fixed inset-0 z-[1090] bg-primary/60 backdrop-blur-sm sm:hidden" onClick={closeFilters} aria-hidden="true" />}
+      <div ref={filterDrawerRef} className={`${showFilters ? "fixed inset-x-3 bottom-3 z-[1100] grid max-h-[88dvh] grid-cols-2 overflow-y-auto overscroll-contain rounded-3xl bg-card-bg p-4 shadow-2xl" : "hidden"} gap-3 sm:static sm:my-5 sm:flex sm:max-h-none sm:flex-wrap sm:overflow-visible sm:rounded-2xl sm:border sm:border-border sm:bg-card-bg sm:p-4 sm:shadow-card`} role={showFilters ? "dialog" : undefined} aria-modal={showFilters ? "true" : undefined} aria-label="Filtros do catálogo">
         <div className="col-span-2 mb-1 flex items-center justify-between sm:hidden">
           <div><p className="text-lg font-black text-primary">Filtrar produtos</p><p className="text-xs text-text-muted">{produtosFiltrados.length} resultados</p></div>
           <button ref={filterCloseButtonRef} type="button" onClick={closeFilters} className="flex h-11 w-11 items-center justify-center rounded-full bg-bg-base text-2xl text-primary" aria-label="Fechar filtros">×</button>
@@ -994,6 +1033,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                   const next = new URLSearchParams(current);
                   if (value) next.set("time", value);
                   else next.delete("time");
+                  if (value && filtroTipo && !produtosNormalizados.some((p) => p.time === value && p.tipo === filtroTipo && produtoNaCategoria(p, categoriaSelecionada))) next.delete("tipo");
                   return next;
                 });
               }}
@@ -1012,13 +1052,14 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
 
         {tiposDisponiveis.length > 0 && (
           <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-1">
-            <span className="text-[10px] sm:text-xs text-text-muted font-medium pl-1">Tipo</span>
+            <span className="text-xs text-text-muted font-medium pl-1">Versão</span>
             <select
               value={filtroTipo}
               onChange={(e) => {
                 const value = e.target.value;
                 setSearchParams((current) => {
                   const next = new URLSearchParams(current);
+                  if (legacyFeminino) next.set("genero", "feminino");
                   if (value) next.set("tipo", value);
                   else next.delete("tipo");
                   return next;
@@ -1033,10 +1074,32 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                   {t}
                 </option>
               ))}
-              <option value="__feminino__">Versão feminina</option>
             </select>
           </label>
         )}
+
+          <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-1">
+            <span className="text-xs text-text-muted font-medium pl-1">Modelo</span>
+            <select
+              value={filtroGenero}
+              onChange={(event) => {
+                const value = event.target.value;
+                setSearchParams((current) => {
+                  const next = new URLSearchParams(current);
+                  if (legacyFeminino) next.delete("tipo");
+                  if (value) next.set("genero", value);
+                  else next.delete("genero");
+                  return next;
+                });
+              }}
+              className="h-11 w-full rounded-lg border border-border bg-bg-base px-3 text-sm"
+              aria-label="Filtrar por modelo"
+            >
+              <option value="">Todos os modelos</option>
+              <option value="masculino">Masculino</option>
+              <option value="feminino">Feminino</option>
+            </select>
+          </label>
 
           <label className="col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-1">
             <span className="text-[10px] sm:text-xs text-text-muted font-medium pl-1">Ordenar</span>
@@ -1074,6 +1137,7 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                   next.delete("temporada");
                   next.delete("time");
                   next.delete("tipo");
+                  next.delete("genero");
                   next.delete("busca");
                   next.delete("ordem");
                   next.delete("precoMin");
@@ -1125,10 +1189,13 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
             )}
           </div>
         )}
-        <button type="button" onClick={closeFilters} className="col-span-2 mt-1 min-h-12 rounded-xl bg-accent text-sm font-bold text-white sm:hidden">
-          Ver {produtosFiltrados.length} produtos
-        </button>
+        <div className="sticky -bottom-4 col-span-2 bg-card-bg pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:hidden">
+          <button type="button" onClick={closeFilters} className="min-h-12 w-full rounded-xl bg-accent text-sm font-bold text-white">
+            Ver {produtosFiltrados.length} {produtosFiltrados.length === 1 ? "produto" : "produtos"}
+          </button>
+        </div>
       </div>
+      </FilterPanel>
 
       <div className="mb-4 flex items-center justify-between sm:mb-5">
         <span className="text-sm font-semibold text-text-muted sm:hidden">{produtosFiltrados.length} produtos</span>
@@ -1206,27 +1273,30 @@ export default function Loja({ produtos, config, initialCount = 12 }: { produtos
                 </div>
 
                 <div className="flex flex-1 flex-col p-3 sm:p-4">
-                  <h3 className="line-clamp-2 h-[2.6em] text-xs font-bold leading-[1.3] text-text-main sm:text-[0.95rem]">
-                    {p.nome}
+                  <h3 className="line-clamp-2 h-[2.6em] text-sm font-bold leading-[1.3] text-text-main sm:text-[0.95rem]" title={p.nome}>
+                    {catalogTitle(p)}
                   </h3>
 
-                  <div className="mb-2 mt-2 flex gap-1 overflow-hidden sm:gap-2">
-                    <span className="pointer-events-none shrink-0 rounded-md bg-primary/7 px-1.5 py-1 text-[9px] font-bold text-primary sm:px-2 sm:text-[10px]" title={p.tipo}>
-                      {TIPO_SHORT[p.tipo] || p.tipo}{p.feminino ? " (F e M)" : ""}
+                  <div className="mb-2 mt-1 flex flex-wrap gap-1 text-[11px] font-medium leading-snug text-text-muted">
+                    <span title={p.tipo}>
+                      {p.tipo === "NBA" ? p.time : TIPO_SHORT[p.tipo] || p.tipo}
                     </span>
-                    <span className="pointer-events-none shrink-0 rounded-md bg-primary/7 px-1.5 py-1 text-[9px] font-bold text-primary sm:px-2 sm:text-[10px]" title={p.temporada}>
+                    <span aria-hidden="true">·</span>
+                    <span title={p.temporada}>
                       {p.temporada}
                     </span>
+                    {p.feminino && <span className="basis-full">{filtroGenero === "feminino" ? "Feminino" : filtroGenero === "masculino" ? "Masculino" : "Masculino e feminino"}</span>}
                   </div>
 
                   <div className="mt-auto">
-                    <div className="flex min-h-[1.5rem] items-baseline gap-1 sm:gap-2">
+                    <div className="flex min-h-[1.5rem] flex-wrap items-baseline gap-x-1 sm:gap-x-2">
                         <span className="text-base font-black tracking-tight text-accent sm:text-xl">{formatarPreco(promo ?? base)}</span>
                         {promo != null && (
                           <span className="text-text-muted text-[10px] sm:text-sm line-through">{formatarPreco(base)}</span>
                       )}
                     </div>
                     <div className="flex min-h-[1rem] flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:min-h-[1.25rem]">
+                      <span className="text-[11px] font-medium text-text-muted">Sob encomenda</span>
                       {emPromocao && badge && (
                         <span className="inline-block text-[9px] sm:text-[10px] font-extrabold px-1.5 py-0.5 bg-accent/15 text-accent rounded-sm uppercase tracking-wider">{discountLabel || badge}</span>
                       )}

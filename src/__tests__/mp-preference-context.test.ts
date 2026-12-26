@@ -4,6 +4,16 @@ import { buildMercadoPagoPreferenceContext, normalizeMPDeviceId } from "../../se
 const orderId = "UL-ABC12345";
 
 describe("buildMercadoPagoPreferenceContext", () => {
+  it.each([undefined, null])("sends email without identification when CPF is absent (%s)", (cpf) => {
+    const context = buildMercadoPagoPreferenceContext({
+      orderId,
+      itens: [],
+      endereco: { nome: "Maria Silva", deliveryMethod: "retirada" },
+      buyer: { email: "buyer@example.com", cpf },
+    });
+    expect(context.payer).toEqual({ name: "Maria", surname: "Silva", email: "buyer@example.com" });
+    expect(context.payer).not.toHaveProperty("identification");
+  });
   it.each([
     JSON.stringify([{ nome: "Santa Cruz", tipo: "Torcedor", tamanho: "M" }]),
     [{ nome: "Santa Cruz", tipo: "Torcedor", tamanho: "M" }],

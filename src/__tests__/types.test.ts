@@ -145,7 +145,7 @@ describe("getPrecoProduto", () => {
     expect(r.emPromocao).toBe(true);
     expect(r.promocaoTipo).toBe("leve_pague");
     expect(r.badge).toBe("PROMO");
-    expect(r.discountLabel).toBe("50% OFF");
+    expect(r.discountLabel).toBe("Leve 2, pague 1");
   });
 
   it("applies leve_3_pague_2 promo", () => {
@@ -155,7 +155,7 @@ describe("getPrecoProduto", () => {
     expect(r.emPromocao).toBe(true);
     expect(r.promocaoTipo).toBe("leve_3_pague_2");
     expect(r.badge).toBe("PROMO");
-    expect(r.discountLabel).toBe("33% OFF");
+    expect(r.discountLabel).toBe("Leve 3, pague 2");
   });
 
   // Individual product promos take priority over category promos
@@ -273,8 +273,8 @@ describe("calcularPreco", () => {
     expect(precoPersonalizacao("Torcedor")).toBe(20.00);
   });
 
-  it("uses R$20 personalization for Manga Longa Torcedor", () => {
-    expect(precoPersonalizacao("Manga Longa Torcedor")).toBe(20.00);
+  it("uses the checkout's R$25 personalization for Manga Longa Torcedor", () => {
+    expect(precoPersonalizacao("Manga Longa Torcedor")).toBe(25.00);
   });
 
   it("adds both size surcharge and personalization", () => {

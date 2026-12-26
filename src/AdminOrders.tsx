@@ -10,6 +10,11 @@ import { supabase } from "./lib/supabase";
 import { STATUS_CONFIG_ADMIN, STATUS_FLOW, PAYMENT_LABELS_SHORT } from "./lib/status";
 import { buscaPorPalavras } from "./lib/utils";
 import { montarMensagemCliente } from "./lib/customerNotification";
+import { isReplenishment } from "./lib/orderPresentation";
+
+function isActiveOrder(order: Order) {
+  return !["entregue", "cancelado", "reembolsado"].includes(order.status) && !order.reposicao;
+}
 
 export default function AdminOrders({ produtos, config }: { produtos: DbProduto[]; config: LojaConfig }) {
   const [creating, setCreating] = useState(false);
@@ -34,7 +39,7 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
     try {
       if (isRefresh) clearCache("pedidos");
       const all = await getPedidos();
-      const ativos = all.filter((o) => !["entregue", "cancelado", "reembolsado"].includes(o.status) && !(o.pronta_entrega && ["em_estoque", "em_entrega"].includes(o.status)));
+      const ativos = all.filter(isActiveOrder);
       ultimoTotalRef.current = ativos.length;
       setOrders(ativos);
     } catch (err: unknown) {
@@ -58,7 +63,7 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
     const interval = setInterval(async () => {
       try {
         const all = await getPedidos();
-        const ativos = all.filter((o) => !["entregue", "cancelado", "reembolsado"].includes(o.status) && !(o.pronta_entrega && ["em_estoque", "em_entrega"].includes(o.status)));
+        const ativos = all.filter(isActiveOrder);
         const total = ativos.length;
         if (ultimoTotalRef.current > 0 && total > ultimoTotalRef.current) {
           setNovosPedidos((p) => p + (total - ultimoTotalRef.current));
@@ -134,7 +139,7 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
     } else {
       if (!confirm(`Alterar status para "${label}"?`)) return;
       try {
-        if (newStatus === "em_estoque" && currentOrder?.pronta_entrega) {
+        if (newStatus === "em_estoque" && currentOrder && isReplenishment(currentOrder)) {
           await addOrderItemsToEstoque(id);
         } else {
           await updatePedidoStatus(id, newStatus);
@@ -147,9 +152,9 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
 
     clearCache("pedidos");
 
-    // Remove from active orders: entregue/cancelado/reembolsado, OR PE orders that went to stock
+    // A sale containing reserved items still needs delivery or pickup.
     const isFinalStatus = ["entregue", "cancelado", "reembolsado"].includes(newStatus);
-    const isPEStock = currentOrder?.pronta_entrega && ["em_estoque", "em_entrega", "entregue"].includes(newStatus);
+    const isPEStock = currentOrder && isReplenishment(currentOrder) && newStatus === "em_estoque";
     if (isFinalStatus || isPEStock) {
       setOrders((prev) => prev.filter((o) => o.id !== id));
     } else {
@@ -354,7 +359,7 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
                         )}
                         {order.pronta_entrega && (
                           <span className={`inline-block px-2 py-0.5 rounded text-xs font-semibold ${order.reposicao ? "bg-teal-100 text-teal-800" : "bg-amber-100 text-amber-800"}`}>
-                            {order.reposicao ? "📦 Estoque" : "💰 Pronta Entrega"}
+                            {isReplenishment(order) ? "Reposição de estoque" : totalPE < totalItens ? "Pedido misto" : "Pronta entrega"}
                           </span>
                         )}
                         {order.cupom_codigo && (
@@ -523,24 +528,27 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
                       >
                         {order.admin_order ? "👤 Pedido do Admin" : "👤 Marcar como Admin"}
                       </button>
-                      <button
+                      {totalPE === 0 && <button
                         className={`px-3 py-1.5 text-xs font-semibold rounded-md border-none cursor-pointer transition-opacity hover:opacity-85 ${
                           order.pronta_entrega ? "bg-teal-500 text-white" : "bg-gray-200 text-gray-600"
                         }`}
-                        onClick={() => {
+                        onClick={async () => {
                           const newVal = !order.pronta_entrega;
-                          if (confirm(newVal ? "Marcar como Pronta Entrega? (Itens irão para o estoque ao ser entregue)" : "Desmarcar Pronta Entrega?")) {
-                            updatePedidoProntaEntrega(order.id, newVal);
+                          if (!confirm(newVal ? "Marcar como reposição da loja? As peças entrarão no estoque quando chegarem." : "Desmarcar reposição de estoque?")) return;
+                          try {
+                            await updatePedidoProntaEntrega(order.id, newVal);
                             setOrders((prev) => prev.map((o) => o.id === order.id ? { ...o, pronta_entrega: newVal } : o));
+                          } catch {
+                            alert("Não foi possível atualizar a reposição.");
                           }
                         }}
                       >
-                        {order.pronta_entrega ? "📦 Pronta Entrega" : "📦 Marcar p/ Estoque"}
-                      </button>
+                        {order.pronta_entrega ? "Desmarcar reposição" : "Marcar para reposição"}
+                      </button>}
                     </div>
 
                     {/* Add to PE stock button (for stock replenishment orders) */}
-                    {order.pronta_entrega && ["entregue", "a_caminho", "em_estoque", "em_entrega"].includes(order.status) && (
+                    {isReplenishment(order) && ["a_caminho", "em_estoque"].includes(order.status) && (
                       <div className="pt-3 mt-3 border-t border-border">
                         <button
                           className="w-full py-2.5 text-sm font-semibold bg-teal-600 text-white rounded-md cursor-pointer hover:opacity-90 transition-opacity"
@@ -548,6 +556,8 @@ export default function AdminOrders({ produtos, config }: { produtos: DbProduto[
                             if (!confirm(`Adicionar itens do pedido ${order.id} ao estoque de pronta entrega?`)) return;
                             try {
                               await addOrderItemsToEstoque(order.id);
+                              clearCache("pedidos");
+                              setOrders((prev) => prev.filter((o) => o.id !== order.id));
                               alert("Itens adicionados ao estoque!");
                             } catch (err: unknown) {
                               console.error("Erro ao adicionar ao estoque:", err instanceof Error ? err.message : err);
